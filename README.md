@@ -34,12 +34,18 @@ Without options the script uses the built-in fake roster. To preview how the ava
 ### Options
 
 - `--days N`: number of days from `--start`, 1 to 7 (default 6, Monday to Saturday).
+- `--strict-min-tours`: see "Minimum tours per person" below.
 - `--no-late-extension`: by default, any availability window that ends at exactly 5:00 PM is extended to 5:30 PM (team decision, to be confirmed with the supervisor). This lets people close the SVC desk, which ends at 5:30 PM. The Problems tab says how many windows were changed. Use this option to turn it off.
 
 The console shows ERROR rows in full and only counts for WARNING and NOTICE; the Problems tab in the workbook has everything. Each pre-check ERROR for an understaffed shift also says how many people are available for the shifts just before and after it.
 
 ### Minimum tours per person
 
-The goal is at least 2 tours per week for every non-lead ambassador (`MIN_TOURS_PER_WEEK`). It is a goal, not a hard rule, until the supervisor answers PRD Q3. The solver first tries to get as many people as possible to the minimum, then evens out the number of tours between people, then evens out total hours. Committee leads stay off tours. Only tour times count: someone who is only free in the morning is not blamed for missing evening tours.
+Every non-lead ambassador must have at least 2 tours per week (`MIN_TOURS_PER_WEEK`). This is a required rule (the team's answer to PRD Q3, to be confirmed with the supervisor). Committee leads are exempt (`LEADS_EXEMPT_FROM_MIN_TOURS`).
 
-The **Hours** tab has "Tours target met" (yes or no) and "Reason if not", worked out from the person's availability and the finished schedule. The **Problems** tab shows how many people are below the minimum and how many tour spots there are compared with the people available for tours.
+- **Before solving**, the script checks each person's availability for 2 tours that fit together (tour plus 15 minutes before and after, at least 30 minutes between tours, within the daily and weekly hour limits). Anyone who cannot gets a WARNING on the Problems tab that says why. They are exempt from the minimum and the **Hours** tab marks them "needs a decision".
+- **The solver** then requires the minimum for everyone else. Tours beyond the minimum are spread as evenly as possible, then total hours are evened out. Committee leads stay off tours.
+- **Tour supply:** the script compares the tour spots with 2 x the number of people who must reach the minimum. If there are too few spots it stops with an ERROR that says by how many.
+- `--strict-min-tours`: stop the run, instead of exempting people, when anyone cannot reach the minimum.
+
+The **Hours** tab has "Tours target met" (yes, needs a decision, or n/a (lead)) and "Reason if not". The **Problems** tab has one row per person who cannot reach the minimum, the tour supply, and a summary.

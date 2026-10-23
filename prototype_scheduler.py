@@ -13,6 +13,8 @@ What it does
     plus total staffing capacity vs. need, plus check-in windows nobody covers
   - respects availability, no overlapping shifts, min gap between tours,
     6-hour daily clock-in cap, weekly cap (20h semester, 40h break), and keeps committee leads off tours
+  - requires MIN_TOURS_PER_WEEK tours for everyone who can reach it (R7); others are listed in Problems
+    and marked "needs a decision" (--strict-min-tours stops the run instead)
   - check-in for each tour is handled by the SVC desk amby (listed in output)
   - writes schedule_output.xlsx: Schedule, Front Desk, Backups, Hours, Problems, Legend
 """
@@ -38,7 +40,8 @@ MAX_CLOCKIN_HRS = 6        # max hours in a single clock-in (used as a daily cap
 SEMESTER_WEEK_HRS = 20
 BREAK_WEEK_HRS = 40
 SOLVER_TIME_LIMIT_SEC = 30
-MIN_TOURS_PER_WEEK = 2         # a GOAL, not a hard rule, until PRD Q3 is answered (R7)
+MIN_TOURS_PER_WEEK = 2         # HARD rule R7 for everyone who can reach it (team answer to Q3; supervisor to confirm)
+LEADS_EXEMPT_FROM_MIN_TOURS = True   # committee leads are not required to reach the minimum (PRD Q4 still open)
 # Team decision (to be confirmed with the supervisor): a window ending at LATE_END_FROM runs to LATE_END_TO.
 # Minutes after midnight. Turn off with --no-late-extension.
 LATE_END_FROM = 17 * 60        # 5:00 PM
@@ -220,9 +223,40 @@ def mins(s):
     return s["block"][1] - s["block"][0]
 
 
-def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
+def min_tours_blocker(elig, week_hrs):
+    """None if some MIN_TOURS_PER_WEEK of the tours in `elig` (tours this person's availability fits) can be
+    worked together under the gap rule and the daily and weekly limits. Otherwise a plain-English reason."""
+    k = MIN_TOURS_PER_WEEK
+    if not elig:
+        return "No availability during any tour time (tour plus 15 minutes before and after)."
+    if len(elig) < k:
+        return f"Availability fits only {len(elig)} tour(s) (tour plus 15 minutes before and after); the minimum is {k}."
+
+    def pick(start, chosen):
+        if len(chosen) == k:
+            return True
+        for i in range(start, len(elig)):
+            tr = elig[i]
+            if any(conflict(tr, o) for o in chosen):
+                continue
+            if sum(mins(o) for o in chosen if o["date"] == tr["date"]) + mins(tr) > MAX_CLOCKIN_HRS * 60:
+                continue
+            if sum(mins(o) for o in chosen) + mins(tr) > week_hrs * 60:
+                continue
+            if pick(i + 1, chosen + [tr]):
+                return True
+        return False
+
+    if pick(0, []):
+        return None
+    return (f"Availability fits {len(elig)} tours, but no {k} of them can be worked together: they overlap, are less "
+            f"than {MIN_GAP_MIN} minutes apart, or go over the daily or weekly hour limit.")
+
+
+def solve_schedule_for_dates(dates, ambys=None, input_issues=None, strict_min_tours=False):
     """ambys and input_issues come from availability_loader; default is the fake roster.
-    input_issues (WARNING and NOTICE rows) are shown on the Problems tab; only ERROR stops the run."""
+    input_issues (WARNING and NOTICE rows) are shown on the Problems tab; only ERROR stops the run.
+    strict_min_tours: stop the run (ERROR) if anyone who must reach the minimum tours cannot."""
     dates = list(dates)
     week_hrs = weekly_cap_hrs(dates)
     if ambys is None:
@@ -272,18 +306,42 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
         )
 
     tour_elig = {a: [tr for tr in tours if a in eligible[tr["name"]]] for a in ambys}
-    reachable = [a for a in ambys if not ambys[a]["lead"] and len(tour_elig[a]) >= MIN_TOURS_PER_WEEK]
-    can_tour = [a for a in ambys if not ambys[a]["lead"] and tour_elig[a]]
-    problems.append(
-        {
-            "Severity": "NOTICE",
-            "Item": "Tour supply",
-            "Issue": f"{len(tours) * AMBYS_PER_TOUR} tour spots this week ({len(tours)} tours x {AMBYS_PER_TOUR}). "
-                     f"{len(can_tour)} non-lead ambassadors are available for at least one tour; {len(reachable)} are available "
-                     f"for {MIN_TOURS_PER_WEEK} or more. Everyone in that last group reaching {MIN_TOURS_PER_WEEK} tours "
-                     f"needs {len(reachable) * MIN_TOURS_PER_WEEK} spots.",
-        }
-    )
+    # R7 (hard): everyone subject to the minimum who CAN reach it must get it. Who can is worked out from
+    # availability alone (with the gap rule); the rest are exempt, flagged, and left for a human to decide.
+    subject = [a for a in ambys if not (ambys[a]["lead"] and LEADS_EXEMPT_FROM_MIN_TOURS)]
+    cannot_reach = {}
+    for a in subject:
+        why = min_tours_blocker(tour_elig[a], week_hrs)
+        if why:
+            cannot_reach[a] = why
+    required = [a for a in subject if a not in cannot_reach]
+    for a, why in cannot_reach.items():
+        problems.append(
+            {
+                "Severity": "ERROR" if strict_min_tours else "WARNING",
+                "Item": a,
+                "Issue": f"Cannot reach the minimum of {MIN_TOURS_PER_WEEK} tours per week. {why} "
+                         + ("--strict-min-tours is on, so the run stops. Fix the availability or run without it."
+                            if strict_min_tours else
+                            "Exempt from the minimum; the Hours tab marks this person \"needs a decision\"."),
+            }
+        )
+
+    spots = len(tours) * AMBYS_PER_TOUR
+    needed = len(required) * MIN_TOURS_PER_WEEK
+    supply = (f"{spots} tour spots this week ({len(tours)} tours x {AMBYS_PER_TOUR}). {len(required)} ambassadors must each "
+              f"have {MIN_TOURS_PER_WEEK} tours, which needs {needed} spots")
+    if needed > spots:
+        problems.append(
+            {
+                "Severity": "ERROR",
+                "Item": "Tour supply",
+                "Issue": f"Not enough tours for the minimum: {supply}. Short by {needed - spots} spots. Add tours, "
+                         f"lower the minimum, or have fewer people subject to it.",
+            }
+        )
+    else:
+        problems.append({"Severity": "NOTICE", "Item": "Tour supply", "Issue": f"{supply}; {spots - needed} spots to spare."})
 
     svc_open = min(t(s) for s, _ in DESK_SHIFTS["SVC"])
     checkins = {}
@@ -332,18 +390,17 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
     for a in ambys:
         model.Add(total[a] <= busiest)
 
-    # Tours per person. Only tour availability counts: `reachable` people are non-leads who could work
-    # at least MIN_TOURS_PER_WEEK tours, so a morning-only person is not judged on evening tours.
+    # R7 (hard): everyone in `required` gets at least MIN_TOURS_PER_WEEK tours. The tours beyond the minimum
+    # are spread as evenly as possible among them.
     tour_count = {a: sum(x[a, tr["name"]] for tr in tour_elig[a]) for a in ambys}
-    met = {a: model.NewBoolVar(f"met|{a}") for a in reachable}
-    for a in reachable:
-        model.Add(tour_count[a] >= MIN_TOURS_PER_WEEK).OnlyEnforceIf(met[a])
+    for a in required:
+        model.Add(tour_count[a] >= MIN_TOURS_PER_WEEK)
     most = model.NewIntVar(0, len(tours), "most_tours")
     fewest = model.NewIntVar(0, len(tours), "fewest_tours")
-    for a in reachable:
+    for a in required:
         model.Add(tour_count[a] <= most)
         model.Add(tour_count[a] >= fewest)
-    spread = most - fewest if reachable else 0
+    spread = most - fewest if required else 0
 
     lead_tours = sum(
         x[a, s["name"]]
@@ -352,12 +409,11 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
         for s in tours
         if (a, s["name"]) in x
     )
-    # Lexicographic priorities through weights, highest first: leads off tours, then the number of people
-    # who reach the minimum, then the spread in tour counts, then the busiest person's hours.
+    # Lexicographic priorities through weights, highest first: leads off tours, then the spread in tour
+    # counts, then the busiest person's hours.
     w_spread = week_hrs * 60 + 1
-    w_met = w_spread * (len(tours) + 1)
-    w_lead = w_met * (len(reachable) + 1)
-    model.Minimize(lead_tours * w_lead - sum(met.values()) * w_met + spread * w_spread + busiest)
+    w_lead = w_spread * (len(tours) + 1)
+    model.Minimize(lead_tours * w_lead + spread * w_spread + busiest)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = SOLVER_TIME_LIMIT_SEC
@@ -367,7 +423,8 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
             {
                 "Severity": "ERROR",
                 "Item": "Solver",
-                "Issue": "Every shift has enough available ambys on its own, but no combination satisfies all rules at once (gaps, hour caps, overlaps). Try adjusting availability or a cap.",
+                "Issue": f"Every shift has enough available ambys on its own, but no combination satisfies all rules at once (gaps, hour caps, overlaps, "
+                         f"or the minimum of {MIN_TOURS_PER_WEEK} tours for everyone who can reach it). Try adjusting availability or a cap.",
             }
         )
         write_and_exit("\nNo valid schedule found. See the Problems tab.")
@@ -437,35 +494,12 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
         )
 
     def tour_target(a):
-        """('yes'|'no'|'n/a (lead)', reason). The reason is computed from the finished schedule."""
-        if ambys[a]["lead"]:
+        """('yes'|'needs a decision'|'n/a (lead)', reason). Required people always get 'yes' (hard constraint)."""
+        if a in cannot_reach:
+            return "needs a decision", cannot_reach[a]
+        if a not in required:
             return "n/a (lead)", ""
-        got = sum(1 for o in my_shifts[a] if o["kind"] == "Tour")
-        if got >= MIN_TOURS_PER_WEEK:
-            return "yes", ""
-        elig = tour_elig[a]
-        if not elig:
-            return "no", "No availability during any tour time (tour plus 15 minutes before and after)."
-        if len(elig) < MIN_TOURS_PER_WEEK:
-            return "no", f"Availability fits only {len(elig)} tour(s); the minimum is {MIN_TOURS_PER_WEEK}."
-        tally = {"overlap or less than 30 minutes from their other shifts": 0, "over the daily limit": 0,
-                 "over the weekly cap": 0, "already staffed by two other people": 0}
-        keys = list(tally)
-        for tr in elig:
-            if a in assigned[tr["name"]]:
-                continue
-            day = sum(mins(o) for o in my_shifts[a] if o["date"] == tr["date"])
-            week = sum(mins(o) for o in my_shifts[a])
-            if any(conflict(tr, o) for o in my_shifts[a]):
-                tally[keys[0]] += 1
-            elif day + mins(tr) > MAX_CLOCKIN_HRS * 60:
-                tally[keys[1]] += 1
-            elif week + mins(tr) > week_hrs * 60:
-                tally[keys[2]] += 1
-            else:
-                tally[keys[3]] += 1
-        detail = ", ".join(f"{n} {why}" for why, n in tally.items() if n)
-        return "no", f"Available for {len(elig)} tours, got {got}. Of the other {len(elig) - got}: {detail}."
+        return "yes", ""
 
     targets = {a: tour_target(a) for a in ambys}
     hours = pd.DataFrame(
@@ -486,15 +520,14 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
         ]
     )
 
-    below = [a for a in ambys if not ambys[a]["lead"] and sum(1 for o in my_shifts[a] if o["kind"] == "Tour") < MIN_TOURS_PER_WEEK]
-    n_nonlead = sum(1 for a in ambys if not ambys[a]["lead"])
+    n_subject = len(subject)
     problems.append(
         {
-            "Severity": "WARNING" if below else "NOTICE",
+            "Severity": "WARNING" if cannot_reach else "NOTICE",
             "Item": "Minimum tours",
-            "Issue": f"{len(below)} of {n_nonlead} non-lead ambassadors are below the minimum of {MIN_TOURS_PER_WEEK} tours "
-                     f"(a goal, not a hard rule; PRD Q3). See the Hours tab for each reason."
-                     if below else f"All {n_nonlead} non-lead ambassadors have at least {MIN_TOURS_PER_WEEK} tours.",
+            "Issue": f"{len(required)} of {n_subject} ambassadors subject to the minimum have at least {MIN_TOURS_PER_WEEK} tours (required). "
+                     f"{len(cannot_reach)} cannot reach it and need a decision; see their rows above and the Hours tab."
+                     if cannot_reach else f"All {n_subject} ambassadors subject to the minimum have at least {MIN_TOURS_PER_WEEK} tours.",
         }
     )
 
@@ -518,6 +551,8 @@ def parse_args(argv):
     parser.add_argument("--days", type=int, metavar="N", help=f"number of days from --start, 1 to 7 (default {DEFAULT_DAYS}, Monday to Saturday)")
     parser.add_argument("--no-late-extension", action="store_true",
                         help=f"do not extend windows ending at {fmt(LATE_END_FROM)} to {fmt(LATE_END_TO)}")
+    parser.add_argument("--strict-min-tours", action="store_true",
+                        help=f"stop the run if anyone cannot reach the minimum of {MIN_TOURS_PER_WEEK} tours (default: list them and exempt them)")
     args = parser.parse_args(argv)
     if args.availability and not args.start:
         parser.error("--availability needs --start (the Monday of the week to schedule)")
@@ -554,7 +589,7 @@ def main(argv=()):
         ambys, changed = extend_late_windows(ambys)
         if changed:
             input_issues = input_issues + [late_extension_notice(changed)]
-    sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(args.dates, ambys, input_issues)
+    sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(args.dates, ambys, input_issues, args.strict_min_tours)
 
     with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
         pd.DataFrame(sched_rows).to_excel(xl, sheet_name="Schedule", index=False)
