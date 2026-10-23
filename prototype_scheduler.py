@@ -12,12 +12,13 @@ What it does
   - respects availability, no overlapping shifts, min gap between tours,
     6-hour daily clock-in cap, weekly cap (20h semester, 40h break), and keeps committee leads off tours
   - check-in for each tour is handled by the SVC desk amby (listed in output)
-  - writes schedule_output.xlsx: Schedule, Front Desk, Backups, Hours, Problems
+  - writes schedule_output.xlsx: Schedule, Front Desk, Backups, Hours, Problems, Legend
 """
 from __future__ import annotations
 
 from ortools.sat.python import cp_model
 import pandas as pd
+from openpyxl.styles import Alignment
 
 # ---------- SETTINGS (change these, not the logic) ----------
 AMBYS_PER_TOUR = 2
@@ -356,6 +357,15 @@ def solve_schedule_for_dates(dates):
     return sched_rows, backup_rows, desk_rows, hours, problem_df
 
 
+LEGEND = [
+    ("Can cover (free)", "People who are available for the whole tour, including the 15 minutes before and after, and are not working anything else around that time. Adding this tour would not push them over their daily or weekly hour limit."),
+    ("Also available (busy)", "People who are available for that time but are already working another shift then. They could only take the tour if someone covers their other shift (a swap)."),
+    ("(lead)", "The person is a committee lead. Leads are kept off tours when possible, so they are listed last in each group."),
+    ("Order of names", "In each list, the people with the fewest hours that week come first."),
+    ("When someone calls out", "1) Ask the people in Can cover (free), from the first name down. 2) If nobody can, ask the leads in that list. 3) If still nobody, look at Also available (busy) and arrange a swap."),
+]
+
+
 def main():
     sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(DEFAULT_WEEK_DATES)
 
@@ -368,6 +378,13 @@ def main():
         for ws in xl.book.worksheets:
             for col in ws.columns:
                 ws.column_dimensions[col[0].column_letter].width = max(len(str(c.value or "")) for c in col) + 3
+        pd.DataFrame(LEGEND, columns=["Term", "Meaning"]).to_excel(xl, sheet_name="Legend", index=False)
+        legend = xl.book["Legend"]
+        legend.column_dimensions["A"].width = 26
+        legend.column_dimensions["B"].width = 100
+        for row in legend.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
 
     print(pd.DataFrame(sched_rows).to_string(index=False))
     print("\n", pd.DataFrame(desk_rows).to_string(index=False))

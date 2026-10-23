@@ -126,6 +126,15 @@ def test_schedule_tab_cover_columns(three_day_result):
         assert not lists["Can cover (free)"] & lists["Also available (busy)"]
 
 
+def test_workbook_has_legend_tab(three_day_result):
+    from openpyxl import load_workbook
+
+    ps.main()
+    sheet = load_workbook(ps.OUTPUT_FILE)["Legend"]
+    terms = [row[0] for row in sheet.iter_rows(min_row=2, values_only=True)]
+    assert {"Can cover (free)", "Also available (busy)", "(lead)"} <= set(terms)
+
+
 def test_four_day_week_cap_17_solves(monkeypatch):
     monkeypatch.setattr(ps, "SEMESTER_WEEK_HRS", 17)
     dates = SEMESTER_WEEK[:4]

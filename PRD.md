@@ -31,7 +31,7 @@ Tool choice: Python, Google OR-Tools CP-SAT (constraint solver), pandas, openpyx
 | Check-in assignment to SVC desk ambassador | `[DONE]` | Reported per tour; window assumption A3 |
 | Pre-check (shifts with too few available ambys, total capacity vs need) | `[DONE]` | Writes Problems tab and stops before solving |
 | Backups tab (free, available, non-lead ambassadors) | `[DONE]` | Respects conflicts and hour caps |
-| Excel output (Schedule, Front Desk, Backups, Hours, Problems) | `[DONE]` | Plain formatting |
+| Excel output (Schedule, Front Desk, Backups, Hours, Problems, Legend) | `[DONE]` | Plain formatting |
 | Multi-day week with period-based weekly cap (20h semester, 40h break) | `[DONE]` | Cap chosen from dates; break dates unconfirmed (Q15). `weekly_cap_hrs` rejects empty or over-7-date lists. pytest tests in `tests/` (rule-checking helper, Backups, cap edge cases; solver limit 5s in tests). The 2-tours-per-week minimum (R7) is still I-02 |
 | Real input files (availability, tours) | `[BLOCKED]` | Availability expected "in a few weeks"; use fake samples meanwhile |
 | Committee duties and committee-lead meeting | `[BLOCKED]` | Times come from committee leads and DeWayne |
@@ -170,6 +170,7 @@ These are proposed layouts, not final. Change them freely, but update this secti
 | Front Desk | WC and SVC shifts with ambassador and Opens/Closes duties |
 | Backups | For every tour, ambassadors who could cover it (free, available, not a lead, under cap). Group tours list everyone eligible |
 | Hours | Per ambassador: tours, desk shifts, hours by type, total, weekly cap check, tour count vs minimum |
+| Legend | Plain-English definitions of Can cover (free), Also available (busy), (lead), and the call-out order (free, then leads, then busy). Same text in `README.md` |
 | Problems | ERROR and NOTICE rows, with plain-English explanation naming the shift and the reason |
 | Office and Committee | `[BACKLOG]` remaining hours per ambassador |
 
@@ -313,6 +314,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | R5 now period-based: 20h semester, 40h break, chosen from the schedule dates (placeholder dates, Q15). Backups cap check fixed (same-day hours vs 6h, week hours vs weekly cap), pre-check capacity respects the weekly cap, pytest tests added |
 | 2026-10-23 | Tests: hard-rule checker (R1, R3, R5, R6, R8, R11, R13), Backups test, 4-day cap 17 (solves) and 16 (pre-check ERROR; fake week needs 198h vs 192h capacity). `weekly_cap_hrs` validates its input. Solver time limit is now `SOLVER_TIME_LIMIT_SEC`. `.vscode/` git-ignored |
 | 2026-10-23 | Schedule tab gains "Can cover (free)" and "Also available (busy)" columns; leads included and marked (this shows leads as options, the Backups tab still excludes them; see Q4) |
+| 2026-10-23 | Legend tab added to the workbook and README created with the same definitions |
 | 2026-10-23 | Master PRD created |
 
 ## 16. People and contacts
