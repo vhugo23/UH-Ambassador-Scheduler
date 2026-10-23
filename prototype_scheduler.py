@@ -1,7 +1,9 @@
 """
 Ambassador scheduling prototype (multi-day week with weekly caps).
 
-Run:  python prototype_scheduler.py
+Run:  python prototype_scheduler.py                       (fake roster)
+      python prototype_scheduler.py --availability "data/<file>.xlsx" --start 2026-11-02
+        (--start is a Monday; the dates are Monday to Saturday)
 Needs: pip install ortools pandas openpyxl
 
 What it does
@@ -12,12 +14,18 @@ What it does
   - respects availability, no overlapping shifts, min gap between tours,
     6-hour daily clock-in cap, weekly cap (20h semester, 40h break), and keeps committee leads off tours
   - check-in for each tour is handled by the SVC desk amby (listed in output)
-  - writes schedule_output.xlsx: Schedule, Front Desk, Backups, Hours, Problems
+  - writes schedule_output.xlsx: Schedule, Front Desk, Backups, Hours, Problems, Legend
 """
 from __future__ import annotations
 
+import argparse
+from datetime import datetime
+
 from ortools.sat.python import cp_model
 import pandas as pd
+from openpyxl.styles import Alignment
+
+from availability_loader import AvailabilityFileError, load_availability, normalize_windows, week_dates
 
 # ---------- SETTINGS (change these, not the logic) ----------
 AMBYS_PER_TOUR = 2
@@ -30,6 +38,13 @@ MAX_CLOCKIN_HRS = 6        # max hours in a single clock-in (used as a daily cap
 SEMESTER_WEEK_HRS = 20
 BREAK_WEEK_HRS = 40
 SOLVER_TIME_LIMIT_SEC = 30
+MIN_TOURS_PER_WEEK = 2         # a GOAL, not a hard rule, until PRD Q3 is answered (R7)
+# Team decision (to be confirmed with the supervisor): a window ending at LATE_END_FROM runs to LATE_END_TO.
+# Minutes after midnight. Turn off with --no-late-extension.
+LATE_END_FROM = 17 * 60        # 5:00 PM
+LATE_END_TO = 17 * 60 + 30     # 5:30 PM
+DEFAULT_DAYS = 6               # Monday to Saturday
+OUTPUT_FILE = "schedule_output.xlsx"
 BREAK_PERIODS = [
     ("Winter break", "2026-12-12", "2027-01-10"),
     ("Summer break", "2027-05-08", "2027-08-22"),
@@ -54,18 +69,18 @@ def span(a, b):
 
 
 BASE_AMBYS = {
-    "Ava": {"avail": ("8:00", "17:30"), "lead": False},
-    "Ben": {"avail": ("8:00", "17:30"), "lead": False},
-    "Chloe": {"avail": ("8:00", "14:00"), "lead": False},
-    "Dev": {"avail": ("11:00", "17:30"), "lead": False},
-    "Elena": {"avail": ("8:00", "17:30"), "lead": False},
-    "Farid": {"avail": ("9:00", "16:00"), "lead": False},
-    "Grace": {"avail": ("10:00", "17:30"), "lead": False},
-    "Hugo": {"avail": ("8:00", "17:30"), "lead": False},
-    "Ivy": {"avail": ("8:00", "17:30"), "lead": True},
-    "Jonah": {"avail": ("8:00", "17:30"), "lead": False},
-    "Kai": {"avail": ("8:00", "17:30"), "lead": False},
-    "Luna": {"avail": ("8:00", "17:30"), "lead": False},
+    "Ava": {"windows": [("8:00", "17:30")], "lead": False},
+    "Ben": {"windows": [("8:00", "17:30")], "lead": False},
+    "Chloe": {"windows": [("8:00", "14:00")], "lead": False},
+    "Dev": {"windows": [("11:00", "17:30")], "lead": False},
+    "Elena": {"windows": [("8:00", "17:30")], "lead": False},
+    "Farid": {"windows": [("9:00", "16:00")], "lead": False},
+    "Grace": {"windows": [("10:00", "17:30")], "lead": False},
+    "Hugo": {"windows": [("8:00", "17:30")], "lead": False},
+    "Ivy": {"windows": [("8:00", "17:30")], "lead": True},
+    "Jonah": {"windows": [("8:00", "17:30")], "lead": False},
+    "Kai": {"windows": [("8:00", "17:30")], "lead": False},
+    "Luna": {"windows": [("8:00", "17:30")], "lead": False},
 }
 
 DESK_SHIFTS = {
@@ -75,14 +90,15 @@ DESK_SHIFTS = {
 
 
 def build_ambys_for_dates(dates):
+    """Fake roster in the same shape the loader returns:
+    {name: {"lead": bool, "windows": {iso_date: [(start_min, end_min), ...]}}}."""
     return {
-        name: {"lead": info["lead"], "avail": {date: info["avail"] for date in dates}}
+        name: {
+            "lead": info["lead"],
+            "windows": {date: [(t(a), t(b)) for a, b in info["windows"]] for date in dates},
+        }
         for name, info in BASE_AMBYS.items()
     }
-
-
-def get_availability(amby, date, ambys):
-    return ambys[amby]["avail"].get(date, ("0:00", "0:00"))
 
 
 def build_shifts_for_dates(dates):
@@ -129,9 +145,50 @@ def build_shifts_for_dates(dates):
 
 
 def can_work(amby, shift, ambys):
-    date = shift["date"]
-    a_start, a_end = (t(x) for x in get_availability(amby, date, ambys))
-    return a_start <= shift["block"][0] and shift["block"][1] <= a_end
+    """True if the shift's padded block fits inside any ONE availability window that day."""
+    start, end = shift["block"]
+    return any(a <= start and end <= b for a, b in ambys[amby]["windows"].get(shift["date"], []))
+
+
+def extend_late_windows(ambys):
+    """Copy of ambys where every window ending exactly at LATE_END_FROM ends at LATE_END_TO.
+    Returns (new_ambys, number_of_windows_changed)."""
+    changed = 0
+    out = {}
+    for name, info in ambys.items():
+        windows = {}
+        for date, day in info["windows"].items():
+            new = []
+            for a, b in day:
+                if b == LATE_END_FROM:
+                    b = LATE_END_TO
+                    changed += 1
+                new.append((a, b))
+            windows[date] = normalize_windows(new)
+        out[name] = {**info, "windows": windows}
+    return out, changed
+
+
+def late_extension_notice(changed):
+    return {
+        "Severity": "NOTICE",
+        "Item": "Availability",
+        "Issue": f"Late extension applied: {changed} availability windows ending at {fmt(LATE_END_FROM)} were extended to "
+                 f"{fmt(LATE_END_TO)} (team decision, to be confirmed with the supervisor; --no-late-extension turns it off).",
+    }
+
+
+def print_problems(df):
+    """Console summary: ERROR rows in full, counts for WARNING and NOTICE (everything is on the Problems tab)."""
+    sev = df["Severity"]
+    errors = df[sev == "ERROR"]
+    if len(errors):
+        print(errors.to_string(index=False))
+    counts = ", ".join(f"{(sev == k).sum()} {k}" for k in ("WARNING", "NOTICE") if (sev == k).any())
+    if counts:
+        print(f"Also on the Problems tab: {counts}.")
+    elif not len(errors):
+        print("No problems found.")
 
 
 def conflict(s1, s2):
@@ -163,16 +220,29 @@ def mins(s):
     return s["block"][1] - s["block"][0]
 
 
-def solve_schedule_for_dates(dates):
+def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
+    """ambys and input_issues come from availability_loader; default is the fake roster.
+    input_issues (WARNING and NOTICE rows) are shown on the Problems tab; only ERROR stops the run."""
     dates = list(dates)
     week_hrs = weekly_cap_hrs(dates)
-    ambys = build_ambys_for_dates(dates)
+    if ambys is None:
+        ambys = build_ambys_for_dates(dates)
     shifts = build_shifts_for_dates(dates)
     tours = [s for s in shifts if s["kind"] == "Tour"]
     desks = [s for s in shifts if s["kind"] == "Desk"]
     eligible = {s["name"]: [a for a in ambys if can_work(a, s, ambys)] for s in shifts}
 
-    problems = []
+    def neighbor_hint(s):
+        """Availability counts for the previous and next shift of the same kind and place that day."""
+        same = sorted((o for o in shifts if o["date"] == s["date"] and o["kind"] == s["kind"] and o["loc"] == s["loc"]),
+                      key=lambda o: o["start"])
+        i = same.index(s)
+        parts = [f"{label} {span(*o['block'])}: {len(eligible[o['name']])} available"
+                 for label, o in (("previous", same[i - 1] if i > 0 else None),
+                                  ("next", same[i + 1] if i + 1 < len(same) else None)) if o]
+        return " Neighboring shifts: " + "; ".join(parts) + "." if parts else ""
+
+    problems = [dict(i) for i in (input_issues or [])]
     for s in shifts:
         n = len(eligible[s["name"]])
         if n < s["need"]:
@@ -180,7 +250,7 @@ def solve_schedule_for_dates(dates):
                 {
                     "Severity": "ERROR",
                     "Item": s["name"],
-                    "Issue": f"Needs {s['need']} ambys but only {n} are available for {span(*s['block'])}.",
+                    "Issue": f"Needs {s['need']} ambys but only {n} are available for {span(*s['block'])}." + neighbor_hint(s),
                 }
             )
 
@@ -189,9 +259,8 @@ def solve_schedule_for_dates(dates):
     for name in ambys:
         weekly_mins = 0
         for date in dates:
-            start, end = get_availability(name, date, ambys)
-            window = t(end) - t(start)
-            weekly_mins += min(window, MAX_CLOCKIN_HRS * 60)
+            day_mins = sum(b - a for a, b in ambys[name]["windows"].get(date, []))
+            weekly_mins += min(day_mins, MAX_CLOCKIN_HRS * 60)
         cap_mins += min(weekly_mins, week_hrs * 60)
     if total_need_mins > cap_mins:
         problems.append(
@@ -201,6 +270,20 @@ def solve_schedule_for_dates(dates):
                 "Issue": f"Shifts need {total_need_mins/60:.1f} ambassador-hours, but weekly capacity is capped at {cap_mins/60:.1f} hours across the date range (weekly cap {week_hrs}h).",
             }
         )
+
+    tour_elig = {a: [tr for tr in tours if a in eligible[tr["name"]]] for a in ambys}
+    reachable = [a for a in ambys if not ambys[a]["lead"] and len(tour_elig[a]) >= MIN_TOURS_PER_WEEK]
+    can_tour = [a for a in ambys if not ambys[a]["lead"] and tour_elig[a]]
+    problems.append(
+        {
+            "Severity": "NOTICE",
+            "Item": "Tour supply",
+            "Issue": f"{len(tours) * AMBYS_PER_TOUR} tour spots this week ({len(tours)} tours x {AMBYS_PER_TOUR}). "
+                     f"{len(can_tour)} non-lead ambassadors are available for at least one tour; {len(reachable)} are available "
+                     f"for {MIN_TOURS_PER_WEEK} or more. Everyone in that last group reaching {MIN_TOURS_PER_WEEK} tours "
+                     f"needs {len(reachable) * MIN_TOURS_PER_WEEK} spots.",
+        }
+    )
 
     svc_open = min(t(s) for s, _ in DESK_SHIFTS["SVC"])
     checkins = {}
@@ -218,9 +301,9 @@ def solve_schedule_for_dates(dates):
 
     def write_and_exit(msg):
         df = pd.DataFrame(problems or [{"Severity": "", "Item": "", "Issue": "No problems found."}])
-        with pd.ExcelWriter("schedule_output.xlsx", engine="openpyxl") as xl:
+        with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
             df.to_excel(xl, sheet_name="Problems", index=False)
-        print(df.to_string(index=False))
+        print_problems(df)
         raise SystemExit(msg)
 
     if any(p["Severity"] == "ERROR" for p in problems):
@@ -249,6 +332,19 @@ def solve_schedule_for_dates(dates):
     for a in ambys:
         model.Add(total[a] <= busiest)
 
+    # Tours per person. Only tour availability counts: `reachable` people are non-leads who could work
+    # at least MIN_TOURS_PER_WEEK tours, so a morning-only person is not judged on evening tours.
+    tour_count = {a: sum(x[a, tr["name"]] for tr in tour_elig[a]) for a in ambys}
+    met = {a: model.NewBoolVar(f"met|{a}") for a in reachable}
+    for a in reachable:
+        model.Add(tour_count[a] >= MIN_TOURS_PER_WEEK).OnlyEnforceIf(met[a])
+    most = model.NewIntVar(0, len(tours), "most_tours")
+    fewest = model.NewIntVar(0, len(tours), "fewest_tours")
+    for a in reachable:
+        model.Add(tour_count[a] <= most)
+        model.Add(tour_count[a] >= fewest)
+    spread = most - fewest if reachable else 0
+
     lead_tours = sum(
         x[a, s["name"]]
         for a in ambys
@@ -256,7 +352,12 @@ def solve_schedule_for_dates(dates):
         for s in tours
         if (a, s["name"]) in x
     )
-    model.Minimize(busiest + lead_tours * 500)
+    # Lexicographic priorities through weights, highest first: leads off tours, then the number of people
+    # who reach the minimum, then the spread in tour counts, then the busiest person's hours.
+    w_spread = week_hrs * 60 + 1
+    w_met = w_spread * (len(tours) + 1)
+    w_lead = w_met * (len(reachable) + 1)
+    model.Minimize(lead_tours * w_lead - sum(met.values()) * w_met + spread * w_spread + busiest)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = SOLVER_TIME_LIMIT_SEC
@@ -284,6 +385,22 @@ def solve_schedule_for_dates(dates):
             for a in assigned[d["name"]]
         ]
         names = assigned[tr["name"]]
+        free, busy = [], []
+        for a in eligible[tr["name"]]:
+            if a in names:
+                continue
+            week_hours = sum(mins(o) for o in my_shifts[a])
+            same_day_hours = sum(mins(o) for o in my_shifts[a] if o["date"] == tr["date"])
+            if any(conflict(tr, o) for o in my_shifts[a]):
+                busy.append((a, week_hours))
+            elif same_day_hours + mins(tr) <= MAX_CLOCKIN_HRS * 60 and week_hours + mins(tr) <= week_hrs * 60:
+                free.append((a, week_hours))
+
+        def ranked(pairs):
+            """Fewest hours that week first; leads last, marked."""
+            pairs = sorted(pairs, key=lambda p: (ambys[p[0]]["lead"], p[1], p[0]))
+            return [f"{a} (lead)" if ambys[a]["lead"] else a for a, _ in pairs]
+
         sched_rows.append(
             {
                 "Date": tr["date"],
@@ -292,23 +409,13 @@ def solve_schedule_for_dates(dates):
                 "Scheduled block": span(*tr["block"]),
                 "Amby 1": names[0],
                 "Amby 2": names[1],
+                "Can cover (free)": ", ".join(ranked(free)),
+                "Also available (busy)": ", ".join(ranked(busy)),
                 "Check-in window": span(*w),
                 "Check-in by (SVC desk)": ", ".join(dict.fromkeys(cover)),
             }
         )
-        backups = []
-        for a in eligible[tr["name"]]:
-            if a in names or ambys[a]["lead"]:
-                continue
-            same_day_hours = sum(mins(o) for o in my_shifts[a] if o["date"] == tr["date"])
-            week_hours = sum(mins(o) for o in my_shifts[a])
-            if same_day_hours + mins(tr) > MAX_CLOCKIN_HRS * 60:
-                continue
-            if week_hours + mins(tr) > week_hrs * 60:
-                continue
-            if any(conflict(tr, o) for o in my_shifts[a]):
-                continue
-            backups.append(a)
+        backups = [a for a, _ in sorted(free, key=lambda p: (p[1], p[0])) if not ambys[a]["lead"]]
         backup_rows.append(
             {
                 "Date": tr["date"],
@@ -329,6 +436,38 @@ def solve_schedule_for_dates(dates):
             }
         )
 
+    def tour_target(a):
+        """('yes'|'no'|'n/a (lead)', reason). The reason is computed from the finished schedule."""
+        if ambys[a]["lead"]:
+            return "n/a (lead)", ""
+        got = sum(1 for o in my_shifts[a] if o["kind"] == "Tour")
+        if got >= MIN_TOURS_PER_WEEK:
+            return "yes", ""
+        elig = tour_elig[a]
+        if not elig:
+            return "no", "No availability during any tour time (tour plus 15 minutes before and after)."
+        if len(elig) < MIN_TOURS_PER_WEEK:
+            return "no", f"Availability fits only {len(elig)} tour(s); the minimum is {MIN_TOURS_PER_WEEK}."
+        tally = {"overlap or less than 30 minutes from their other shifts": 0, "over the daily limit": 0,
+                 "over the weekly cap": 0, "already staffed by two other people": 0}
+        keys = list(tally)
+        for tr in elig:
+            if a in assigned[tr["name"]]:
+                continue
+            day = sum(mins(o) for o in my_shifts[a] if o["date"] == tr["date"])
+            week = sum(mins(o) for o in my_shifts[a])
+            if any(conflict(tr, o) for o in my_shifts[a]):
+                tally[keys[0]] += 1
+            elif day + mins(tr) > MAX_CLOCKIN_HRS * 60:
+                tally[keys[1]] += 1
+            elif week + mins(tr) > week_hrs * 60:
+                tally[keys[2]] += 1
+            else:
+                tally[keys[3]] += 1
+        detail = ", ".join(f"{n} {why}" for why, n in tally.items() if n)
+        return "no", f"Available for {len(elig)} tours, got {got}. Of the other {len(elig) - got}: {detail}."
+
+    targets = {a: tour_target(a) for a in ambys}
     hours = pd.DataFrame(
         [
             {
@@ -340,19 +479,84 @@ def solve_schedule_for_dates(dates):
                 "Desk hrs": sum(mins(s) for s in my_shifts[a] if s["kind"] == "Desk") / 60,
                 "Total hrs": sum(mins(s) for s in my_shifts[a]) / 60,
                 "Weekly cap check": sum(mins(s) for s in my_shifts[a]) <= week_hrs * 60,
+                "Tours target met": targets[a][0],
+                "Reason if not": targets[a][1],
             }
             for a in ambys
         ]
+    )
+
+    below = [a for a in ambys if not ambys[a]["lead"] and sum(1 for o in my_shifts[a] if o["kind"] == "Tour") < MIN_TOURS_PER_WEEK]
+    n_nonlead = sum(1 for a in ambys if not ambys[a]["lead"])
+    problems.append(
+        {
+            "Severity": "WARNING" if below else "NOTICE",
+            "Item": "Minimum tours",
+            "Issue": f"{len(below)} of {n_nonlead} non-lead ambassadors are below the minimum of {MIN_TOURS_PER_WEEK} tours "
+                     f"(a goal, not a hard rule; PRD Q3). See the Hours tab for each reason."
+                     if below else f"All {n_nonlead} non-lead ambassadors have at least {MIN_TOURS_PER_WEEK} tours.",
+        }
     )
 
     problem_df = pd.DataFrame(problems or [{"Severity": "", "Item": "", "Issue": "No problems found."}])
     return sched_rows, backup_rows, desk_rows, hours, problem_df
 
 
-def main():
-    sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(DEFAULT_WEEK_DATES)
+LEGEND = [
+    ("Can cover (free)", "People who are available for the whole tour, including the 15 minutes before and after, and are not working anything else around that time. Adding this tour would not push them over their daily or weekly hour limit."),
+    ("Also available (busy)", "People who are available for that time but are already working another shift then. They could only take the tour if someone covers their other shift (a swap)."),
+    ("(lead)", "The person is a committee lead. Leads are kept off tours when possible, so they are listed last in each group."),
+    ("Order of names", "In each list, the people with the fewest hours that week come first."),
+    ("When someone calls out", "1) Ask the people in Can cover (free), from the first name down. 2) If nobody can, ask the leads in that list. 3) If still nobody, look at Also available (busy) and arrange a swap."),
+]
 
-    with pd.ExcelWriter("schedule_output.xlsx", engine="openpyxl") as xl:
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="Build a weekly ambassador schedule.")
+    parser.add_argument("--availability", metavar="XLSX", help="availability workbook (keep real files in data/); needs --start")
+    parser.add_argument("--start", metavar="YYYY-MM-DD", help="a Monday; the week to schedule (default 2026-11-02 when only --days is given)")
+    parser.add_argument("--days", type=int, metavar="N", help=f"number of days from --start, 1 to 7 (default {DEFAULT_DAYS}, Monday to Saturday)")
+    parser.add_argument("--no-late-extension", action="store_true",
+                        help=f"do not extend windows ending at {fmt(LATE_END_FROM)} to {fmt(LATE_END_TO)}")
+    args = parser.parse_args(argv)
+    if args.availability and not args.start:
+        parser.error("--availability needs --start (the Monday of the week to schedule)")
+    if args.days is not None and not 1 <= args.days <= 7:
+        parser.error("--days must be between 1 and 7")
+    if args.days is not None and not args.start:
+        args.start = DEFAULT_WEEK_DATES[0]
+    if args.start:
+        try:
+            first = datetime.strptime(args.start, "%Y-%m-%d").date()
+        except ValueError:
+            parser.error(f"--start {args.start!r} is not a date in YYYY-MM-DD form")
+        if first.weekday() != 0:
+            parser.error(f"--start {args.start} is a {first:%A}; it must be a Monday")
+        args.dates = week_dates(first, args.days or DEFAULT_DAYS)
+    else:
+        args.dates = DEFAULT_WEEK_DATES
+    return args
+
+
+def main(argv=()):
+    args = parse_args(list(argv))
+    ambys, input_issues = None, []
+    if args.availability:
+        try:
+            loaded = load_availability(args.availability, args.dates)
+        except (AvailabilityFileError, OSError) as e:
+            raise SystemExit(f"Cannot use the availability file: {e}")
+        ambys, input_issues = loaded["ambys"], loaded["issues"]
+        print(f"Read {len(ambys)} ambassadors from the availability file.")
+    if ambys is None:
+        ambys = build_ambys_for_dates(args.dates)
+    if not args.no_late_extension:
+        ambys, changed = extend_late_windows(ambys)
+        if changed:
+            input_issues = input_issues + [late_extension_notice(changed)]
+    sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(args.dates, ambys, input_issues)
+
+    with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
         pd.DataFrame(sched_rows).to_excel(xl, sheet_name="Schedule", index=False)
         pd.DataFrame(desk_rows).to_excel(xl, sheet_name="Front Desk", index=False)
         pd.DataFrame(backup_rows).to_excel(xl, sheet_name="Backups", index=False)
@@ -361,13 +565,21 @@ def main():
         for ws in xl.book.worksheets:
             for col in ws.columns:
                 ws.column_dimensions[col[0].column_letter].width = max(len(str(c.value or "")) for c in col) + 3
+        pd.DataFrame(LEGEND, columns=["Term", "Meaning"]).to_excel(xl, sheet_name="Legend", index=False)
+        legend = xl.book["Legend"]
+        legend.column_dimensions["A"].width = 26
+        legend.column_dimensions["B"].width = 100
+        for row in legend.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
 
-    print(pd.DataFrame(sched_rows).to_string(index=False))
-    print("\n", pd.DataFrame(desk_rows).to_string(index=False))
-    print("\n", hours.to_string(index=False))
-    print("\n", problem_df.to_string(index=False))
-    print("\nSaved schedule_output.xlsx")
+    print(f"Scheduled {len(sched_rows)} tours and {len(desk_rows)} desk shifts for {args.dates[0]} to {args.dates[-1]}; "
+          f"busiest ambassador {hours['Total hrs'].max():g}h.")
+    print_problems(problem_df)
+    print(f"Saved {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    main(sys.argv[1:])

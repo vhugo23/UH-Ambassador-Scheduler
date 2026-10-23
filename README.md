@@ -1,157 +1,45 @@
 # UH Ambassador Scheduler
 
-A Python tool that builds a weekly schedule for university ambassadors. Give it the tour schedule and each ambassador's availability, and it produces an Excel workbook showing who works every tour, front desk shift, opening, closing and check-in, plus a list of ambassadors who could cover each tour as a backup.
+Builds a weekly schedule for tours, front desks and check-in, and writes it to `schedule_output.xlsx`.
 
-**Status:** working prototype on **fake data only**. It has not been run on real availability yet. The first fall test is targeted for the first week of November 2026, and the winter schedule follows.
+Run: `python prototype_scheduler.py` (needs `pip install ortools pandas openpyxl`). Close the workbook in Excel first, or the file cannot be saved.
 
-## What it does
+Rules and plans live in `PRD.md`. The data in the script is fake.
 
-For each day in the schedule, the script:
+## Reading the Schedule tab
 
-- Staffs every **tour** with 2 ambassadors, scheduled 15 minutes before and 15 minutes after the tour.
-- Staffs the **WC** (Welcome Center) and **SVC** (Stadium Visitor Center) front desk shifts with 1 ambassador each, and marks who **opens** and who **closes**.
-- Assigns **check-in** for each tour to the ambassador on the SVC desk, and shows the check-in window (1 hour before the tour until 15 minutes before).
-- Keeps everyone inside their availability, with no overlapping shifts and at least a 30-minute gap between tours.
-- Enforces a **6-hour daily limit** and a **weekly hour cap**: 20 hours during the semester, 40 during winter and summer break.
-- Keeps committee leads off tours whenever possible.
-- Spreads hours evenly across ambassadors.
-- Runs a **pre-check** before solving. If a shift has too few available ambassadors, or total demand exceeds what the caps allow, it stops and explains the problem in plain language instead of producing a broken schedule.
+Each tour shows the two people working it (Amby 1 and Amby 2), then two lists of other people. The same text is on the Legend tab in the workbook.
 
-### The output workbook
+- **Can cover (free):** people who are available for the whole tour, including the 15 minutes before and after, and are not working anything else around that time. Adding this tour would not push them over their daily or weekly hour limit.
+- **Also available (busy):** people who are available for that time but are already working another shift then. They could only take the tour if someone covers their other shift (a swap).
+- **(lead):** the person is a committee lead. Leads are kept off tours when possible, so they are listed last in each group.
+- **Order of names:** in each list, the people with the fewest hours that week come first.
 
-Running the script writes `schedule_output.xlsx` with these tabs:
+### When someone calls out
 
-| Tab | What it shows |
-| --- | --- |
-| Schedule | Every tour: date, time, padded block, both ambassadors, check-in window, and who covers check-in |
-| Front Desk | Every WC and SVC shift with the ambassador and Opens/Closes duties |
-| Backups | For each tour, ambassadors who are available, free at that time, under their hour caps, and not committee leads |
-| Hours | Per ambassador: tours, desk shifts, hours by type, total hours, and a weekly cap check |
-| Problems | ERROR rows (the schedule could not be built) and NOTICE rows (things a person should confirm) |
+1. Ask the people in **Can cover (free)**, from the first name down.
+2. If nobody can, ask the leads in that list.
+3. If still nobody, look at **Also available (busy)** and arrange a swap.
 
-## Quick start (Windows)
+## Real data goes in `data/`
 
-You need Python 3.11 or newer. Check with `python --version`.
+Put real availability workbooks in the `data/` folder. It is git-ignored, so names and availability are never committed. `*.xlsx` files are ignored everywhere in the repo as well. Use fake files in `samples/` for anything that gets shared or committed.
 
-```
-git clone https://github.com/vhugo23/UH-Ambassador-Scheduler.git
-cd UH-Ambassador-Scheduler
-pip install ortools pandas openpyxl pytest
-python prototype_scheduler.py
-```
+Run on a real file (the start date is a Monday; the schedule covers Monday to Saturday):
 
-Then open `schedule_output.xlsx`. Close it in Excel before running the script again, or Windows will block the file from being overwritten.
+`python prototype_scheduler.py --availability "data/<file>.xlsx" --start 2026-11-02`
 
-The script currently uses 12 invented ambassadors and a short fake week, defined inside `prototype_scheduler.py`. The dates it runs on are set near the top of the file.
+Without options the script uses the built-in fake roster. To preview how the availability file is read, without scheduling: `python availability_loader.py "data/<file>.xlsx" 2026-11-02`.
 
-## Running the tests
+### Options
 
-```
-python -m pytest -q
-```
+- `--days N`: number of days from `--start`, 1 to 7 (default 6, Monday to Saturday).
+- `--no-late-extension`: by default, any availability window that ends at exactly 5:00 PM is extended to 5:30 PM (team decision, to be confirmed with the supervisor). This lets people close the SVC desk, which ends at 5:30 PM. The Problems tab says how many windows were changed. Use this option to turn it off.
 
-The tests check, on generated schedules: 2 ambassadors per tour, availability, no overlaps, the 30-minute gap, leads off tours, the hour caps, valid Backups, and clear error messages when a week is impossible. They currently take around 40 seconds (a known issue: one fixture ignores the shorter solver time limit used in tests).
+The console shows ERROR rows in full and only counts for WARNING and NOTICE; the Problems tab in the workbook has everything. Each pre-check ERROR for an understaffed shift also says how many people are available for the shifts just before and after it.
 
-Useful variations:
+### Minimum tours per person
 
-```
-python -m pytest -x -q          # stop at the first failure
-python -m pytest -k backups -q  # run only tests with "backups" in the name
-```
+The goal is at least 2 tours per week for every non-lead ambassador (`MIN_TOURS_PER_WEEK`). It is a goal, not a hard rule, until the supervisor answers PRD Q3. The solver first tries to get as many people as possible to the minimum, then evens out the number of tours between people, then evens out total hours. Committee leads stay off tours. Only tour times count: someone who is only free in the morning is not blamed for missing evening tours.
 
-## Settings
-
-All numbers live near the top of `prototype_scheduler.py`. Change them there, not inside the logic.
-
-| Setting | Meaning | Current value |
-| --- | --- | --- |
-| `AMBYS_PER_TOUR` | Ambassadors per tour | 2 |
-| `BUFFER_MIN` | Minutes scheduled before and after each tour | 15 |
-| `MIN_GAP_MIN` | Minimum gap between two tours' padded blocks | 30 |
-| `CHECKIN_BEFORE_MIN`, `CHECKIN_END_MIN` | Check-in runs from 60 to 15 minutes before the tour | 60, 15 |
-| `MAX_CLOCKIN_HRS` | Maximum hours in one day (stand-in for "single clock-in") | 6 |
-| `SEMESTER_WEEK_HRS` | Weekly cap during the semester | 20 |
-| `BREAK_WEEK_HRS` | Weekly cap during winter and summer break | 40 |
-| `BREAK_PERIODS` | Dates of breaks | **Placeholders, not confirmed** |
-| `SOLVER_TIME_LIMIT_SEC` | How long the solver may search | 30 |
-
-The weekly cap is chosen automatically from the dates. If any date falls outside a listed break, the stricter 20-hour cap applies, so a wrong break date can only make the schedule more cautious. Pass one work week (at most 7 dates) at a time.
-
-## How it works, briefly
-
-Scheduling is a constraint problem, so instead of writing if/else logic for every case, we describe the rules to Google's **OR-Tools CP-SAT** solver and it finds a schedule that satisfies all of them. The flow is:
-
-1. Build every shift for the date range (tours and desk shifts).
-2. Work out who is available for each shift.
-3. **Pre-check:** report shifts with too few available ambassadors, total hours demanded vs. allowed, and check-in windows that start before SVC opens.
-4. If there are no errors, build the model and solve it. If no schedule satisfies every rule, report that in the Problems tab.
-5. Write the workbook.
-
-The solver never quietly breaks a hard rule. If the rules cannot all be met, you get a Problems message, not a bad schedule.
-
-## Project files
-
-| File | Purpose |
-| --- | --- |
-| `prototype_scheduler.py` | The whole scheduler (one file for now) |
-| `tests/` | pytest tests and shared test setup |
-| `PRD.md` | The master requirements document: every rule, open question, assumption and the backlog |
-| `CLAUDE.md` | Short instructions for AI agents working in this repo |
-| `.gitignore` | Keeps virtual environments, generated Excel files and the `data/` folder out of Git |
-
-**Read `PRD.md` before changing anything.** It lists every rule with an ID (R1 to R14), what is still unknown (Q1 to Q18), what is built and what is planned.
-
-## What is not built yet
-
-- Reading real availability and tour files (planned layouts are in `PRD.md`, Section 7)
-- The minimum of 2 tours per ambassador per week (waiting on a supervisor answer)
-- Committee duties, office hours, and the committee leads' weekly meeting
-- Comparing output against the previous week's Teams schedule
-- Group tour staffing based on group size
-- Real break dates
-
-The full backlog with priorities is in `PRD.md`, Section 10.
-
-## Known limitations
-
-- All data is fake. Nothing here has been validated against a real schedule.
-- Break dates are placeholders until the supervisor confirms them.
-- The 6-hour limit is applied as a daily total, which is stricter than the real "single clock-in" rule.
-- A six-hour front desk stretch with no break is allowed by the rules. Whether that is acceptable is an open question.
-- The 9:00am tour's check-in window (8:00 to 8:45) starts before SVC opens at 8:30. The script flags it as a notice and does not decide who covers it.
-
-## Contributing
-
-This project is worked on in parallel by three people and several AI tools, so a few habits keep it from breaking.
-
-1. `git pull` before you start.
-2. Claim a backlog item in `PRD.md` Section 10 (write your name in the Owner column).
-3. Work on a branch, one per item: `git switch -c i-03-file-loader`.
-4. Run `python -m pytest -q` and `python prototype_scheduler.py` before committing, and read the output yourself.
-5. Update `PRD.md` in the same commit if you change a rule, assumption, status or setting.
-6. Open a pull request on GitHub and ask a teammate to review it before merging.
-
-Do not relax a hard rule to make a schedule fit. Report the conflict instead. If you are unsure what a rule means, add it to the open questions in `PRD.md` rather than guessing.
-
-## Privacy
-
-The repository is **private** and must stay that way. Ambassador names, availability and schedules are personal information.
-
-- Never commit real data. Real files go in a `data/` folder, which is ignored by Git.
-- Use fake data when asking any AI tool for help.
-- Do not put passwords, keys or tokens in the repo, and do not share account logins between teammates.
-
-## Troubleshooting
-
-| Problem | Fix |
-| --- | --- |
-| `No module named ortools` (or pandas, pytest) | Run `pip install ortools pandas openpyxl pytest`. In VS Code, make sure the selected interpreter is the Python you installed them into (Ctrl+Shift+P, then "Python: Select Interpreter") |
-| `PermissionError` when running the script | Close `schedule_output.xlsx` in Excel and run again |
-| `pip` or `python` not recognized | Install Python from python.org and tick "Add Python to PATH", then reopen VS Code |
-| The script stops with "Pre-check found errors" | Open the Problems tab; it names the shift and what is missing |
-| `git status` lists `.venv` or `.xlsx` files | Your `.gitignore` is missing or misnamed. Fix it before committing |
-| Tests are slow | Known issue, see the testing section above |
-
-## Contacts and ownership
-
-Project team: three student ambassadors. Requirements come from the Ambassador program supervisor. Committee-lead meeting times come from DeWayne, and Tirth exports the weekly Teams schedule. See `PRD.md`, Section 16.
+The **Hours** tab has "Tours target met" (yes or no) and "Reason if not", worked out from the person's availability and the finished schedule. The **Problems** tab shows how many people are below the minimum and how many tour spots there are compared with the people available for tours.

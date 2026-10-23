@@ -6,10 +6,10 @@ SEMESTER_WEEK = [f"2026-11-{day:02d}" for day in range(2, 7)]  # Mon-Fri, fall s
 WINTER_WEEK = [f"2026-12-{day:02d}" for day in range(14, 19)]  # Mon-Fri, winter break
 
 
-def check_hard_rules(dates, result):
+def check_hard_rules(dates, result, ambys=None):
     """Assert a solved schedule obeys the hard rules, independent of the solver's own code."""
     sched_rows, backup_rows, desk_rows, hours, problems = result
-    ambys = ps.build_ambys_for_dates(dates)
+    ambys = ambys or ps.build_ambys_for_dates(dates)
     shifts = ps.build_shifts_for_dates(dates)
     by_name = {s["name"]: s for s in shifts}
     desk_by_key = {(s["date"], s["loc"], ps.span(s["start"], s["end"])): s for s in shifts if s["kind"] == "Desk"}
@@ -104,6 +104,35 @@ def test_backups_exclude_assigned_and_leads(three_day_result):
         for a in backups:
             assert a not in on_tour[tour], f"{a} is a backup for {tour} but already on it"
             assert not ambys[a]["lead"], f"lead {a} listed as backup for {tour}"
+
+
+def test_schedule_tab_cover_columns(three_day_result):
+    sched_rows = three_day_result[0]
+    ambys = ps.build_ambys_for_dates(SEMESTER_WEEK[:3])
+
+    assert any(r["Can cover (free)"] for r in sched_rows)
+    assert any(r["Also available (busy)"] for r in sched_rows)
+    for r in sched_rows:
+        lists = {}
+        for col in ("Can cover (free)", "Also available (busy)"):
+            entries = [e for e in r[col].split(", ") if e]
+            names = [e.removesuffix(" (lead)") for e in entries]
+            assert not {r["Amby 1"], r["Amby 2"]} & set(names)
+            for e, n in zip(entries, names):  # marked iff lead, leads listed last
+                assert e.endswith(" (lead)") == ambys[n]["lead"]
+            flags = [ambys[n]["lead"] for n in names]
+            assert flags == sorted(flags)
+            lists[col] = set(names)
+        assert not lists["Can cover (free)"] & lists["Also available (busy)"]
+
+
+def test_workbook_has_legend_tab(three_day_result):
+    from openpyxl import load_workbook
+
+    ps.main()
+    sheet = load_workbook(ps.OUTPUT_FILE)["Legend"]
+    terms = [row[0] for row in sheet.iter_rows(min_row=2, values_only=True)]
+    assert {"Can cover (free)", "Also available (busy)", "(lead)"} <= set(terms)
 
 
 def test_four_day_week_cap_17_solves(monkeypatch):
