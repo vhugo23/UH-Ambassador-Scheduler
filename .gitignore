@@ -2,3 +2,4 @@
 schedule_output.xlsx
 __pycache__/
 data/
+.vscode/
