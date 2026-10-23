@@ -106,6 +106,26 @@ def test_backups_exclude_assigned_and_leads(three_day_result):
             assert not ambys[a]["lead"], f"lead {a} listed as backup for {tour}"
 
 
+def test_schedule_tab_cover_columns(three_day_result):
+    sched_rows = three_day_result[0]
+    ambys = ps.build_ambys_for_dates(SEMESTER_WEEK[:3])
+
+    assert any(r["Can cover (free)"] for r in sched_rows)
+    assert any(r["Also available (busy)"] for r in sched_rows)
+    for r in sched_rows:
+        lists = {}
+        for col in ("Can cover (free)", "Also available (busy)"):
+            entries = [e for e in r[col].split(", ") if e]
+            names = [e.removesuffix(" (lead)") for e in entries]
+            assert not {r["Amby 1"], r["Amby 2"]} & set(names)
+            for e, n in zip(entries, names):  # marked iff lead, leads listed last
+                assert e.endswith(" (lead)") == ambys[n]["lead"]
+            flags = [ambys[n]["lead"] for n in names]
+            assert flags == sorted(flags)
+            lists[col] = set(names)
+        assert not lists["Can cover (free)"] & lists["Also available (busy)"]
+
+
 def test_four_day_week_cap_17_solves(monkeypatch):
     monkeypatch.setattr(ps, "SEMESTER_WEEK_HRS", 17)
     dates = SEMESTER_WEEK[:4]

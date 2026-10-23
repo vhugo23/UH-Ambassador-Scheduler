@@ -30,6 +30,7 @@ MAX_CLOCKIN_HRS = 6        # max hours in a single clock-in (used as a daily cap
 SEMESTER_WEEK_HRS = 20
 BREAK_WEEK_HRS = 40
 SOLVER_TIME_LIMIT_SEC = 30
+OUTPUT_FILE = "schedule_output.xlsx"
 BREAK_PERIODS = [
     ("Winter break", "2026-12-12", "2027-01-10"),
     ("Summer break", "2027-05-08", "2027-08-22"),
@@ -218,7 +219,7 @@ def solve_schedule_for_dates(dates):
 
     def write_and_exit(msg):
         df = pd.DataFrame(problems or [{"Severity": "", "Item": "", "Issue": "No problems found."}])
-        with pd.ExcelWriter("schedule_output.xlsx", engine="openpyxl") as xl:
+        with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
             df.to_excel(xl, sheet_name="Problems", index=False)
         print(df.to_string(index=False))
         raise SystemExit(msg)
@@ -284,6 +285,22 @@ def solve_schedule_for_dates(dates):
             for a in assigned[d["name"]]
         ]
         names = assigned[tr["name"]]
+        free, busy = [], []
+        for a in eligible[tr["name"]]:
+            if a in names:
+                continue
+            week_hours = sum(mins(o) for o in my_shifts[a])
+            same_day_hours = sum(mins(o) for o in my_shifts[a] if o["date"] == tr["date"])
+            if any(conflict(tr, o) for o in my_shifts[a]):
+                busy.append((a, week_hours))
+            elif same_day_hours + mins(tr) <= MAX_CLOCKIN_HRS * 60 and week_hours + mins(tr) <= week_hrs * 60:
+                free.append((a, week_hours))
+
+        def ranked(pairs):
+            """Fewest hours that week first; leads last, marked."""
+            pairs = sorted(pairs, key=lambda p: (ambys[p[0]]["lead"], p[1], p[0]))
+            return [f"{a} (lead)" if ambys[a]["lead"] else a for a, _ in pairs]
+
         sched_rows.append(
             {
                 "Date": tr["date"],
@@ -292,23 +309,13 @@ def solve_schedule_for_dates(dates):
                 "Scheduled block": span(*tr["block"]),
                 "Amby 1": names[0],
                 "Amby 2": names[1],
+                "Can cover (free)": ", ".join(ranked(free)),
+                "Also available (busy)": ", ".join(ranked(busy)),
                 "Check-in window": span(*w),
                 "Check-in by (SVC desk)": ", ".join(dict.fromkeys(cover)),
             }
         )
-        backups = []
-        for a in eligible[tr["name"]]:
-            if a in names or ambys[a]["lead"]:
-                continue
-            same_day_hours = sum(mins(o) for o in my_shifts[a] if o["date"] == tr["date"])
-            week_hours = sum(mins(o) for o in my_shifts[a])
-            if same_day_hours + mins(tr) > MAX_CLOCKIN_HRS * 60:
-                continue
-            if week_hours + mins(tr) > week_hrs * 60:
-                continue
-            if any(conflict(tr, o) for o in my_shifts[a]):
-                continue
-            backups.append(a)
+        backups = [a for a, _ in sorted(free, key=lambda p: (p[1], p[0])) if not ambys[a]["lead"]]
         backup_rows.append(
             {
                 "Date": tr["date"],
@@ -352,7 +359,7 @@ def solve_schedule_for_dates(dates):
 def main():
     sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(DEFAULT_WEEK_DATES)
 
-    with pd.ExcelWriter("schedule_output.xlsx", engine="openpyxl") as xl:
+    with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
         pd.DataFrame(sched_rows).to_excel(xl, sheet_name="Schedule", index=False)
         pd.DataFrame(desk_rows).to_excel(xl, sheet_name="Front Desk", index=False)
         pd.DataFrame(backup_rows).to_excel(xl, sheet_name="Backups", index=False)

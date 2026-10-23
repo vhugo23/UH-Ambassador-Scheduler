@@ -166,7 +166,7 @@ These are proposed layouts, not final. Change them freely, but update this secti
 
 | Tab | Contents |
 | --- | --- |
-| Schedule | Every tour with both ambassadors, padded block, check-in window and who covers check-in |
+| Schedule | Every tour with both ambassadors, then "Can cover (free)" (available for the padded block, no overlap or 30-min-gap conflict, under daily and weekly caps) and "Also available (busy)" (available but on another shift then, swap needed), then check-in window and who covers check-in. Both lists: fewest weekly hours first, committee leads last marked "(lead)" |
 | Front Desk | WC and SVC shifts with ambassador and Opens/Closes duties |
 | Backups | For every tour, ambassadors who could cover it (free, available, not a lead, under cap). Group tours list everyone eligible |
 | Hours | Per ambassador: tours, desk shifts, hours by type, total, weekly cap check, tour count vs minimum |
@@ -312,6 +312,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | I-01 shipped: prototype now schedules across a multi-day date range and enforces the weekly cap in the same solver model |
 | 2026-10-23 | R5 now period-based: 20h semester, 40h break, chosen from the schedule dates (placeholder dates, Q15). Backups cap check fixed (same-day hours vs 6h, week hours vs weekly cap), pre-check capacity respects the weekly cap, pytest tests added |
 | 2026-10-23 | Tests: hard-rule checker (R1, R3, R5, R6, R8, R11, R13), Backups test, 4-day cap 17 (solves) and 16 (pre-check ERROR; fake week needs 198h vs 192h capacity). `weekly_cap_hrs` validates its input. Solver time limit is now `SOLVER_TIME_LIMIT_SEC`. `.vscode/` git-ignored |
+| 2026-10-23 | Schedule tab gains "Can cover (free)" and "Also available (busy)" columns; leads included and marked (this shows leads as options, the Backups tab still excludes them; see Q4) |
 | 2026-10-23 | Master PRD created |
 
 ## 16. People and contacts
