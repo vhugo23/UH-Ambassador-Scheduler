@@ -32,7 +32,7 @@ Tool choice: Python, Google OR-Tools CP-SAT (constraint solver), pandas, openpyx
 | Pre-check (shifts with too few available ambys, total capacity vs need) | `[DONE]` | Writes Problems tab and stops before solving |
 | Backups tab (free, available, non-lead ambassadors) | `[DONE]` | Respects conflicts and hour caps |
 | Excel output (Schedule, Front Desk, Backups, Hours, Problems) | `[DONE]` | Plain formatting |
-| Multi-day week, weekly 20-hr cap, 2-tours-per-week minimum | `[NEXT]` | Needs date-based inputs (Section 7) |
+| Multi-day week with period-based weekly cap (20h semester, 40h break) | `[DONE]` | Cap chosen from dates; break dates unconfirmed (Q15). pytest tests in `tests/`. The 2-tours-per-week minimum (R7) is still I-02 |
 | Real input files (availability, tours) | `[BLOCKED]` | Availability expected "in a few weeks"; use fake samples meanwhile |
 | Committee duties and committee-lead meeting | `[BLOCKED]` | Times come from committee leads and DeWayne |
 | Winter configuration | `[BLOCKED]` | Final tour dates not yet known |
@@ -86,7 +86,7 @@ Every scheduling rule has an ID so code, tests and discussions can reference it.
 | R2 | Tour blocks include 15 min before and after | Hard | Notes | `BUFFER_MIN` |
 | R3 | Only schedule an ambassador inside their availability | Hard | Implied | Whole block must fit |
 | R4 | No more than 6 hours in a single clock-in | Hard | Notes | `MAX_CLOCKIN_HRS`. Currently enforced as a daily total, which is stricter than the real rule. See I-12 |
-| R5 | No more than 20 hours per work week, "CANNOT GO OVER" | Hard | Notes | `MAX_WEEK_HRS`. Winter: 40. Not yet enforced across days |
+| R5 | No more than 20 hours per work week during the semester, 40 during winter and summer break. "CANNOT GO OVER" | Hard | Notes | `SEMESTER_WEEK_HRS`=20, `BREAK_WEEK_HRS`=40, `BREAK_PERIODS`; cap chosen by `weekly_cap_hrs(dates)`. Break dates are placeholders (Q15). Enforced across days in the solver, pre-check capacity and Backups |
 | R6 | No back-to-back tours. 10am individual + 12pm individual is OK; 10am individual + 11:30 group is not. At least a 30-minute gap | Hard | Notes | `MIN_GAP_MIN`. Measured between padded blocks (see Q2) |
 | R7 | Each ambassador has at least 2 tours per week | Hard? | Notes | See Q3. Not yet enforced (needs multi-day) |
 | R8 | Committee leads are not put on tours "for the most part" | Soft | Notes | Penalty in objective. See Q4 |
@@ -115,7 +115,7 @@ Assumptions are what the code currently does when the notes are silent. Open que
 
 | ID | Question | Current default | Needed by |
 | --- | --- | --- | --- |
-| Q1 | The notes say the work week is "Wednesday - Thursday". Is that Wednesday through Tuesday, or something else? | Not applied yet | Multi-day build |
+| Q1 | The notes say the work week is "Wednesday - Thursday". Is that Wednesday through Tuesday, or something else? | Not implemented yet: the code treats the whole date range passed in as one week, so the caller must pass one work week at a time. Calendar Monday to Sunday is the assumed week until the supervisor answers | Multi-day build |
 | Q2 | Is the 30-minute gap measured between padded blocks or between tour times? The notes' two examples only agree with measuring between padded blocks | Between padded blocks | Before real data |
 | Q3 | Is "min 2 tours per week" hard, or may it be missed when availability is tight? | Treat as hard, report in Problems if impossible | Multi-day build |
 | Q4 | How strict is "committee leads off tours for the most part"? When may a lead be used? | Heavy penalty, not forbidden | Before real data |
@@ -129,6 +129,10 @@ Assumptions are what the code currently does when the notes are silent. Open que
 | Q12 | Does "clocked in more than 6 hours" mean consecutive hours or total hours in a day? | Total hours in a day | Before real data |
 | Q13 | Does a break rule exist (meal break after N hours)? | None | Before winter |
 | Q14 | Are there tour types or desk shifts that require training or certification? | No | Before real data |
+| Q15 | What are the real dates of the semesters, winter break and summer break? | Placeholders in `BREAK_PERIODS`: winter 2026-12-12 to 2027-01-10, summer 2027-05-08 to 2027-08-22. **UNCONFIRMED**; anything else counts as semester (20h) | Before winter |
+| Q16 | Which cap applies to a boundary week that is partly semester and partly break? | The lower cap (20h) for the whole week | Before winter |
+| Q17 | Does the 6-hour single clock-in rule (R4) still apply during breaks, when people work 40 hours? | Yes, same 6h limit | Before winter |
+| Q18 | Are there other work-hour limits (daily maximum, minimum rest between days, maximum days in a row, student visa or payroll rules)? | None modeled | Before winter |
 
 ## 7. Data contracts
 
@@ -154,7 +158,7 @@ These are proposed layouts, not final. Change them freely, but update this secti
 | start | 09:30 | |
 | group_size | 12 | Optional; used if Q6 is answered |
 
-**Settings** (eventually `config.yaml`): `AMBYS_PER_TOUR`, `BUFFER_MIN`, `MIN_GAP_MIN`, `MAX_CLOCKIN_HRS`, `MAX_WEEK_HRS`, `MIN_TOURS_PER_WEEK`, desk shift definitions, check-in window, week start day.
+**Settings** (eventually `config.yaml`): `AMBYS_PER_TOUR`, `BUFFER_MIN`, `MIN_GAP_MIN`, `MAX_CLOCKIN_HRS`, `SEMESTER_WEEK_HRS`, `BREAK_WEEK_HRS`, `BREAK_PERIODS`, `MIN_TOURS_PER_WEEK`, desk shift definitions, check-in window, week start day.
 
 **Reference input:** a copy of a previous week's shift schedule exported from Teams (Tirth can export it). Use it to understand real operations and to validate the script's output. It contains real names, so keep it in `data/`.
 
@@ -217,7 +221,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 
 | ID | Item | Priority | Tag | Owner |
 | --- | --- | --- | --- | --- |
-| I-01 | Multi-day scheduling over a date range with weekly hour cap | P1 | `[NEXT]` | |
+| I-01 | Multi-day scheduling over a date range with weekly hour cap | P1 | `[DONE]` | GitHub Copilot |
 | I-02 | Enforce minimum 2 tours per week per ambassador (see Q3) | P1 | `[NEXT]` | |
 | I-03 | Read availability.csv and tours.csv with validation and friendly errors | P1 | `[BACKLOG]` | |
 | I-04 | Parse the Teams schedule export to compare script output with last week | P1 | `[BACKLOG]` | |
@@ -305,6 +309,8 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | Date | Change |
 | --- | --- |
 | 2026-10-23 | Phase 1 shipped: one-day tours, desks, check-in, pre-check, Problems tab, backups. Repo created on GitHub |
+| 2026-10-23 | I-01 shipped: prototype now schedules across a multi-day date range and enforces the weekly cap in the same solver model |
+| 2026-10-23 | R5 now period-based: 20h semester, 40h break, chosen from the schedule dates (placeholder dates, Q15). Backups cap check fixed (same-day hours vs 6h, week hours vs weekly cap), pre-check capacity respects the weekly cap, pytest tests added |
 | 2026-10-23 | Master PRD created |
 
 ## 16. People and contacts
