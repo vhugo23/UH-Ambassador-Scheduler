@@ -32,7 +32,7 @@ Tool choice: Python, Google OR-Tools CP-SAT (constraint solver), pandas, openpyx
 | Pre-check (shifts with too few available ambys, total capacity vs need) | `[DONE]` | Writes Problems tab and stops before solving |
 | Backups tab (free, available, non-lead ambassadors) | `[DONE]` | Respects conflicts and hour caps |
 | Excel output (Schedule, Front Desk, Backups, Hours, Problems) | `[DONE]` | Plain formatting |
-| Multi-day week with period-based weekly cap (20h semester, 40h break) | `[DONE]` | Cap chosen from dates; break dates unconfirmed (Q15). pytest tests in `tests/`. The 2-tours-per-week minimum (R7) is still I-02 |
+| Multi-day week with period-based weekly cap (20h semester, 40h break) | `[DONE]` | Cap chosen from dates; break dates unconfirmed (Q15). `weekly_cap_hrs` rejects empty or over-7-date lists. pytest tests in `tests/` (rule-checking helper, Backups, cap edge cases; solver limit 5s in tests). The 2-tours-per-week minimum (R7) is still I-02 |
 | Real input files (availability, tours) | `[BLOCKED]` | Availability expected "in a few weeks"; use fake samples meanwhile |
 | Committee duties and committee-lead meeting | `[BLOCKED]` | Times come from committee leads and DeWayne |
 | Winter configuration | `[BLOCKED]` | Final tour dates not yet known |
@@ -158,7 +158,7 @@ These are proposed layouts, not final. Change them freely, but update this secti
 | start | 09:30 | |
 | group_size | 12 | Optional; used if Q6 is answered |
 
-**Settings** (eventually `config.yaml`): `AMBYS_PER_TOUR`, `BUFFER_MIN`, `MIN_GAP_MIN`, `MAX_CLOCKIN_HRS`, `SEMESTER_WEEK_HRS`, `BREAK_WEEK_HRS`, `BREAK_PERIODS`, `MIN_TOURS_PER_WEEK`, desk shift definitions, check-in window, week start day.
+**Settings** (eventually `config.yaml`): `AMBYS_PER_TOUR`, `BUFFER_MIN`, `MIN_GAP_MIN`, `MAX_CLOCKIN_HRS`, `SEMESTER_WEEK_HRS`, `BREAK_WEEK_HRS`, `BREAK_PERIODS`, `SOLVER_TIME_LIMIT_SEC`, `MIN_TOURS_PER_WEEK`, desk shift definitions, check-in window, week start day.
 
 **Reference input:** a copy of a previous week's shift schedule exported from Teams (Tirth can export it). Use it to understand real operations and to validate the script's output. It contains real names, so keep it in `data/`.
 
@@ -311,6 +311,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | Phase 1 shipped: one-day tours, desks, check-in, pre-check, Problems tab, backups. Repo created on GitHub |
 | 2026-10-23 | I-01 shipped: prototype now schedules across a multi-day date range and enforces the weekly cap in the same solver model |
 | 2026-10-23 | R5 now period-based: 20h semester, 40h break, chosen from the schedule dates (placeholder dates, Q15). Backups cap check fixed (same-day hours vs 6h, week hours vs weekly cap), pre-check capacity respects the weekly cap, pytest tests added |
+| 2026-10-23 | Tests: hard-rule checker (R1, R3, R5, R6, R8, R11, R13), Backups test, 4-day cap 17 (solves) and 16 (pre-check ERROR; fake week needs 198h vs 192h capacity). `weekly_cap_hrs` validates its input. Solver time limit is now `SOLVER_TIME_LIMIT_SEC`. `.vscode/` git-ignored |
 | 2026-10-23 | Master PRD created |
 
 ## 16. People and contacts

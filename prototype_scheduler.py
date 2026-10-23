@@ -29,6 +29,7 @@ MAX_CLOCKIN_HRS = 6        # max hours in a single clock-in (used as a daily cap
 # Weekly hour cap by period. PLACEHOLDER DATES, NOT CONFIRMED (see PRD Q15).
 SEMESTER_WEEK_HRS = 20
 BREAK_WEEK_HRS = 40
+SOLVER_TIME_LIMIT_SEC = 30
 BREAK_PERIODS = [
     ("Winter break", "2026-12-12", "2027-01-10"),
     ("Summer break", "2027-05-08", "2027-08-22"),
@@ -145,6 +146,13 @@ def conflict(s1, s2):
 def weekly_cap_hrs(dates):
     """Weekly cap for a schedule: 40 if every date is in a break, else 20.
     A week that mixes periods gets the lower cap (see PRD Q16)."""
+    if not dates:
+        raise ValueError("weekly_cap_hrs needs at least one date; got an empty date list.")
+    if len(dates) > 7:
+        raise ValueError(
+            f"A schedule covers one work week (at most 7 dates); got {len(dates)} dates. "
+            "Pass one week at a time."
+        )
     for d in dates:
         if not any(start <= d <= end for _, start, end in BREAK_PERIODS):
             return SEMESTER_WEEK_HRS
@@ -251,7 +259,7 @@ def solve_schedule_for_dates(dates):
     model.Minimize(busiest + lead_tours * 500)
 
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 30
+    solver.parameters.max_time_in_seconds = SOLVER_TIME_LIMIT_SEC
     status = solver.Solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         problems.append(
