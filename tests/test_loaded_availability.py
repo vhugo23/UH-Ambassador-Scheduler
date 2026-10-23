@@ -214,3 +214,69 @@ def test_bad_days_value_is_rejected(capsys):
     with pytest.raises(SystemExit):
         ps.main(["--days", "9"])
     assert "between 1 and 7" in capsys.readouterr().err
+
+
+# ---------- I-02: minimum tours per week as a goal (PRD Q3) ----------
+def roster(n_regular, n_leads=1, extra=None, dates=None):
+    dates = dates or al.week_dates(MON)[:3]
+    full = [(8 * 60, 17 * 60 + 30)]
+    people = {f"Amby {i:02d}": {"lead": False, "windows": {d: full for d in dates}} for i in range(n_regular)}
+    people.update({f"Lead {i}": {"lead": True, "windows": {d: full for d in dates}} for i in range(n_leads)})
+    people.update(extra or {})
+    return dates, people
+
+
+def hours_by_name(result):
+    return result[3].set_index("Amby")
+
+
+def test_everyone_reaches_two_tours_when_supply_allows():
+    dates, ambys = roster(12)
+    result = ps.solve_schedule_for_dates(dates, ambys)
+    check_hard_rules(dates, result, ambys)
+    hours = hours_by_name(result)
+    regular = hours[~hours["Lead"]]
+    assert (regular["Tours target met"] == "yes").all()
+    assert (regular["Tours"] >= ps.MIN_TOURS_PER_WEEK).all()
+    assert regular["Tours"].max() - regular["Tours"].min() <= 1  # 66 spots over 12 people: 5 or 6 each
+    assert hours.loc["Lead 0", "Tours"] == 0 and hours.loc["Lead 0", "Tours target met"] == "n/a (lead)"
+    row = result[4][result[4]["Item"] == "Minimum tours"].iloc[0]
+    assert row["Severity"] == "NOTICE" and "All 12" in row["Issue"]
+
+
+def test_unreachable_people_get_a_computed_reason_and_a_summary_row():
+    dates = al.week_dates(MON)[:3]
+    _, ambys = roster(12, extra={
+        # Free only 6:00-7:30am, before any tour or desk shift.
+        "Early Bird": {"lead": False, "windows": {d: [(6 * 60, 7 * 60 + 30)] for d in dates}},
+        # Only the 9:00 individual tour on Monday fits (block 8:45-10:15).
+        "One Tour": {"lead": False, "windows": {dates[0]: [(8 * 60 + 45, 10 * 60 + 15)]}},
+    })
+    result = ps.solve_schedule_for_dates(dates, ambys)
+    check_hard_rules(dates, result, ambys)
+    hours = hours_by_name(result)
+    assert hours.loc["Early Bird", "Tours target met"] == "no"
+    assert "No availability during any tour time" in hours.loc["Early Bird", "Reason if not"]
+    assert "only 1 tour" in hours.loc["One Tour", "Reason if not"]
+    assert (hours.loc[[f"Amby {i:02d}" for i in range(12)], "Tours target met"] == "yes").all()
+    row = result[4][result[4]["Item"] == "Minimum tours"].iloc[0]
+    assert row["Severity"] == "WARNING" and row["Issue"].startswith("2 of 14 non-lead")
+    supply = result[4][result[4]["Item"] == "Tour supply"].iloc[0]["Issue"]
+    assert "66 tour spots" in supply and "13 non-lead ambassadors are available for at least one tour" in supply
+    assert "12 are available for 2 or more" in supply
+
+
+def test_shortfall_from_too_few_spots_is_reported_and_no_rule_breaks():
+    dates, ambys = roster(30, dates=[MON])  # 22 spots for 30 people: at most 11 can have 2 tours
+    result = ps.solve_schedule_for_dates(dates, ambys)
+    check_hard_rules(dates, result, ambys)
+    hours = hours_by_name(result)
+    regular = hours[~hours["Lead"]]
+    assert (regular["Tours target met"] == "yes").sum() == 11  # the most that 22 spots allow
+    assert (regular["Tours"].sum()) == 22
+    missed = regular[regular["Tours target met"] == "no"]
+    assert len(missed) == 19 and missed["Reason if not"].str.contains("Available for").all()
+    row = result[4][result[4]["Item"] == "Minimum tours"].iloc[0]
+    assert row["Severity"] == "WARNING" and row["Issue"].startswith("19 of 30")
+    supply = result[4][result[4]["Item"] == "Tour supply"].iloc[0]["Issue"]
+    assert "22 tour spots" in supply and "needs 60 spots" in supply

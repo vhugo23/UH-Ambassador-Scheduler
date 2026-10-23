@@ -37,3 +37,9 @@ Without options the script uses the built-in fake roster. To preview how the ava
 - `--no-late-extension`: by default, any availability window that ends at exactly 5:00 PM is extended to 5:30 PM (team decision, to be confirmed with the supervisor). This lets people close the SVC desk, which ends at 5:30 PM. The Problems tab says how many windows were changed. Use this option to turn it off.
 
 The console shows ERROR rows in full and only counts for WARNING and NOTICE; the Problems tab in the workbook has everything. Each pre-check ERROR for an understaffed shift also says how many people are available for the shifts just before and after it.
+
+### Minimum tours per person
+
+The goal is at least 2 tours per week for every non-lead ambassador (`MIN_TOURS_PER_WEEK`). It is a goal, not a hard rule, until the supervisor answers PRD Q3. The solver first tries to get as many people as possible to the minimum, then evens out the number of tours between people, then evens out total hours. Committee leads stay off tours. Only tour times count: someone who is only free in the morning is not blamed for missing evening tours.
+
+The **Hours** tab has "Tours target met" (yes or no) and "Reason if not", worked out from the person's availability and the finished schedule. The **Problems** tab shows how many people are below the minimum and how many tour spots there are compared with the people available for tours.

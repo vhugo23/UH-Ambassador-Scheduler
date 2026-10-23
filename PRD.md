@@ -32,7 +32,7 @@ Tool choice: Python, Google OR-Tools CP-SAT (constraint solver), pandas, openpyx
 | Pre-check (shifts with too few available ambys, total capacity vs need) | `[DONE]` | Writes Problems tab and stops before solving |
 | Backups tab (free, available, non-lead ambassadors) | `[DONE]` | Respects conflicts and hour caps |
 | Excel output (Schedule, Front Desk, Backups, Hours, Problems, Legend) | `[DONE]` | Plain formatting |
-| Multi-day week with period-based weekly cap (20h semester, 40h break) | `[DONE]` | Cap chosen from dates; break dates unconfirmed (Q15). `weekly_cap_hrs` rejects empty or over-7-date lists. pytest tests in `tests/` (rule-checking helper, Backups, cap edge cases; solver limit 5s in tests). The 2-tours-per-week minimum (R7) is still I-02 |
+| Multi-day week with period-based weekly cap (20h semester, 40h break) | `[DONE]` | Cap chosen from dates; break dates unconfirmed (Q15). `weekly_cap_hrs` rejects empty or over-7-date lists. pytest tests in `tests/` (rule-checking helper, Backups, cap edge cases; solver limit 5s in tests). The 2-tours-per-week minimum (R7) is a goal in the objective (I-02, Q3 open) |
 | Availability input (I-03, in progress) | `[NEXT]` | `availability_loader.py` reads the real workbook; `prototype_scheduler.py --availability <xlsx> --start <Monday>` schedules Monday to Saturday from it (several windows per day, lead flag from peach highlight, loader issues on the Problems tab). Tested on synthetic workbooks only; not yet run on the real file. Tours still come from the built-in pattern (no tours file yet) |
 | Committee duties and committee-lead meeting | `[BLOCKED]` | Times come from committee leads and DeWayne |
 | Winter configuration | `[BLOCKED]` | Final tour dates not yet known |
@@ -88,7 +88,7 @@ Every scheduling rule has an ID so code, tests and discussions can reference it.
 | R4 | No more than 6 hours in a single clock-in | Hard | Notes | `MAX_CLOCKIN_HRS`. Currently enforced as a daily total, which is stricter than the real rule. See I-12 |
 | R5 | No more than 20 hours per work week during the semester, 40 during winter and summer break. "CANNOT GO OVER" | Hard | Notes | `SEMESTER_WEEK_HRS`=20, `BREAK_WEEK_HRS`=40, `BREAK_PERIODS`; cap chosen by `weekly_cap_hrs(dates)`. Break dates are placeholders (Q15). Enforced across days in the solver, pre-check capacity and Backups |
 | R6 | No back-to-back tours. 10am individual + 12pm individual is OK; 10am individual + 11:30 group is not. At least a 30-minute gap | Hard | Notes | `MIN_GAP_MIN`. Measured between padded blocks (see Q2) |
-| R7 | Each ambassador has at least 2 tours per week | Hard? | Notes | See Q3. Not yet enforced (needs multi-day) |
+| R7 | Each ambassador has at least 2 tours per week | Goal (not hard until Q3 is answered) | Notes | `MIN_TOURS_PER_WEEK`=2. Objective, in priority order: leads off tours, then maximize non-leads who reach the minimum, then minimize the spread in tour counts, then minimize the busiest person's hours. Only tour availability counts (people who can work fewer than the minimum are reported, not penalized). Shortfalls go to the Problems and Hours tabs |
 | R8 | Committee leads are not put on tours "for the most part" | Soft | Notes | Penalty in objective. See Q4. With real data, a lead is a peach-highlighted name cell (loader) |
 | R9 | Opener and closer duties go to first and last desk shifts of each location | Hard | Notes | Implemented as labels on desk shifts |
 | R10 | Tour check-in is handled by the SVC desk ambassador | Hard | Notes | Reported per tour |
@@ -117,7 +117,7 @@ Assumptions are what the code currently does when the notes are silent. Open que
 | --- | --- | --- | --- |
 | Q1 | The notes say the work week is "Wednesday - Thursday". Is that Wednesday through Tuesday, or something else? | The code treats the whole date range passed in as one week. With `--start` that is Monday to Saturday (the availability file has those six day columns). Calendar Monday is the assumed week start until the supervisor answers | Before real data |
 | Q2 | Is the 30-minute gap measured between padded blocks or between tour times? The notes' two examples only agree with measuring between padded blocks | Between padded blocks | Before real data |
-| Q3 | Is "min 2 tours per week" hard, or may it be missed when availability is tight? | Treat as hard, report in Problems if impossible | Multi-day build |
+| Q3 | Is "min 2 tours per week" hard, or may it be missed when availability is tight? | Treated as a goal (I-02): the solver maximizes how many people reach it and reports everyone who does not, with the reason. Never forces an infeasible schedule | Before real data |
 | Q4 | How strict is "committee leads off tours for the most part"? When may a lead be used? | Heavy penalty, not forbidden | Before real data |
 | Q5 | What happens if no valid schedule exists: stop and report, or relax a rule (which one first)? | Stop and report | Before winter |
 | Q6 | For group tours, how does group size map to number of ambassadors? | Always 2 | Before winter |
@@ -172,9 +172,9 @@ Data-quality handling: badly formatted cells whose time pairs can be recovered a
 | Schedule | Every tour with both ambassadors, then "Can cover (free)" (available for the padded block, no overlap or 30-min-gap conflict, under daily and weekly caps) and "Also available (busy)" (available but on another shift then, swap needed), then check-in window and who covers check-in. Both lists: fewest weekly hours first, committee leads last marked "(lead)" |
 | Front Desk | WC and SVC shifts with ambassador and Opens/Closes duties |
 | Backups | For every tour, ambassadors who could cover it (free, available, not a lead, under cap). Group tours list everyone eligible |
-| Hours | Per ambassador: tours, desk shifts, hours by type, total, weekly cap check, tour count vs minimum |
+| Hours | Per ambassador: tours, desk shifts, hours by type, total, weekly cap check, "Tours target met" (yes, no, or n/a for leads) and "Reason if not" (computed from availability and the final schedule) |
 | Legend | Plain-English definitions of Can cover (free), Also available (busy), (lead), and the call-out order (free, then leads, then busy). Same text in `README.md` |
-| Problems | ERROR and NOTICE rows, with plain-English explanation naming the shift and the reason |
+| Problems | ERROR, WARNING and NOTICE rows, with plain-English explanation naming the shift and the reason. Includes a "Tour supply" NOTICE (tour spots vs. ambassadors available for tours) and a "Minimum tours" summary (how many are below the minimum) |
 | Office and Committee | `[BACKLOG]` remaining hours per ambassador |
 
 ## 8. Architecture and code layout
@@ -226,7 +226,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | ID | Item | Priority | Tag | Owner |
 | --- | --- | --- | --- | --- |
 | I-01 | Multi-day scheduling over a date range with weekly hour cap | P1 | `[DONE]` | GitHub Copilot |
-| I-02 | Enforce minimum 2 tours per week per ambassador (see Q3) | P1 | `[NEXT]` | |
+| I-02 | Minimum 2 tours per week per ambassador, as a goal in the objective (see Q3); Hours tab shows target met and a computed reason; Problems tab summarizes. Becomes a hard constraint only if Q3 says so | P1 | `[DONE]` as a goal | vhugo23 with Claude Code |
 | I-03 | Read availability workbook and tours file with validation and friendly errors. Progress: loader and `--availability`/`--start` wiring done on synthetic data; to do: run on the real file and review its issues, tours file | P1 | `[NEXT]` | vhugo23 with Claude Code |
 | I-04 | Parse the Teams schedule export to compare script output with last week | P1 | `[BACKLOG]` | |
 | I-05 | Problems tab improvements: name the cause (for example, "only Ava and Ben free at 3:45pm") and suggest a fix | P1 | `[BACKLOG]` | |
@@ -322,6 +322,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | Legend tab added to the workbook and README created with the same definitions |
 | 2026-10-23 | I-03 progress: `availability_loader.py` wired into the scheduler. New options `--availability` and `--start` (a Monday; schedules Monday to Saturday). Availability is now a list of windows per day (fake roster converted); R3 `can_work` accepts a block that fits inside any one window; pre-check capacity sums windows capped by the daily and weekly limits; lead flag comes from the peach highlight; loader issues go to the Problems tab (only ERROR stops the run). Rules touched: R3, R5 (pre-check capacity), R8 (lead source). Tests: end-to-end synthetic workbook, peach leads off tours, CLI validation. `*.xlsx` and `~$*` git-ignored, README data/ note |
 | 2026-10-23 | Late extension (5:00 to 5:30 PM) added as default behavior, with one counted NOTICE and `--no-late-extension`. Added `--days N` (default 6), short console output (ERROR rows in full, counts for WARNING and NOTICE) and a neighboring-shift availability hint on each pre-check ERROR. Rules touched: R3, R9 |
+| 2026-10-23 | I-02 shipped as a goal (R7, Q3 open): objective is now leads off tours, then most non-leads at `MIN_TOURS_PER_WEEK`, then smallest spread in tours, then smallest busiest-person hours. Only tour availability counts. Hours tab gains "Tours target met" and "Reason if not"; Problems gains "Tour supply" and "Minimum tours" rows. Rules touched: R7, R8, R14 |
 | 2026-10-23 | Master PRD created |
 
 ## 16. People and contacts
