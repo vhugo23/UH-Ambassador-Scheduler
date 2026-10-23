@@ -1,7 +1,9 @@
 """
 Ambassador scheduling prototype (multi-day week with weekly caps).
 
-Run:  python prototype_scheduler.py
+Run:  python prototype_scheduler.py                       (fake roster)
+      python prototype_scheduler.py --availability "data/<file>.xlsx" --start 2026-11-02
+        (--start is a Monday; the dates are Monday to Saturday)
 Needs: pip install ortools pandas openpyxl
 
 What it does
@@ -16,9 +18,14 @@ What it does
 """
 from __future__ import annotations
 
+import argparse
+from datetime import datetime
+
 from ortools.sat.python import cp_model
 import pandas as pd
 from openpyxl.styles import Alignment
+
+from availability_loader import AvailabilityFileError, load_availability, week_dates
 
 # ---------- SETTINGS (change these, not the logic) ----------
 AMBYS_PER_TOUR = 2
@@ -56,18 +63,18 @@ def span(a, b):
 
 
 BASE_AMBYS = {
-    "Ava": {"avail": ("8:00", "17:30"), "lead": False},
-    "Ben": {"avail": ("8:00", "17:30"), "lead": False},
-    "Chloe": {"avail": ("8:00", "14:00"), "lead": False},
-    "Dev": {"avail": ("11:00", "17:30"), "lead": False},
-    "Elena": {"avail": ("8:00", "17:30"), "lead": False},
-    "Farid": {"avail": ("9:00", "16:00"), "lead": False},
-    "Grace": {"avail": ("10:00", "17:30"), "lead": False},
-    "Hugo": {"avail": ("8:00", "17:30"), "lead": False},
-    "Ivy": {"avail": ("8:00", "17:30"), "lead": True},
-    "Jonah": {"avail": ("8:00", "17:30"), "lead": False},
-    "Kai": {"avail": ("8:00", "17:30"), "lead": False},
-    "Luna": {"avail": ("8:00", "17:30"), "lead": False},
+    "Ava": {"windows": [("8:00", "17:30")], "lead": False},
+    "Ben": {"windows": [("8:00", "17:30")], "lead": False},
+    "Chloe": {"windows": [("8:00", "14:00")], "lead": False},
+    "Dev": {"windows": [("11:00", "17:30")], "lead": False},
+    "Elena": {"windows": [("8:00", "17:30")], "lead": False},
+    "Farid": {"windows": [("9:00", "16:00")], "lead": False},
+    "Grace": {"windows": [("10:00", "17:30")], "lead": False},
+    "Hugo": {"windows": [("8:00", "17:30")], "lead": False},
+    "Ivy": {"windows": [("8:00", "17:30")], "lead": True},
+    "Jonah": {"windows": [("8:00", "17:30")], "lead": False},
+    "Kai": {"windows": [("8:00", "17:30")], "lead": False},
+    "Luna": {"windows": [("8:00", "17:30")], "lead": False},
 }
 
 DESK_SHIFTS = {
@@ -77,14 +84,15 @@ DESK_SHIFTS = {
 
 
 def build_ambys_for_dates(dates):
+    """Fake roster in the same shape the loader returns:
+    {name: {"lead": bool, "windows": {iso_date: [(start_min, end_min), ...]}}}."""
     return {
-        name: {"lead": info["lead"], "avail": {date: info["avail"] for date in dates}}
+        name: {
+            "lead": info["lead"],
+            "windows": {date: [(t(a), t(b)) for a, b in info["windows"]] for date in dates},
+        }
         for name, info in BASE_AMBYS.items()
     }
-
-
-def get_availability(amby, date, ambys):
-    return ambys[amby]["avail"].get(date, ("0:00", "0:00"))
 
 
 def build_shifts_for_dates(dates):
@@ -131,9 +139,9 @@ def build_shifts_for_dates(dates):
 
 
 def can_work(amby, shift, ambys):
-    date = shift["date"]
-    a_start, a_end = (t(x) for x in get_availability(amby, date, ambys))
-    return a_start <= shift["block"][0] and shift["block"][1] <= a_end
+    """True if the shift's padded block fits inside any ONE availability window that day."""
+    start, end = shift["block"]
+    return any(a <= start and end <= b for a, b in ambys[amby]["windows"].get(shift["date"], []))
 
 
 def conflict(s1, s2):
@@ -165,16 +173,19 @@ def mins(s):
     return s["block"][1] - s["block"][0]
 
 
-def solve_schedule_for_dates(dates):
+def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
+    """ambys and input_issues come from availability_loader; default is the fake roster.
+    input_issues (WARNING and NOTICE rows) are shown on the Problems tab; only ERROR stops the run."""
     dates = list(dates)
     week_hrs = weekly_cap_hrs(dates)
-    ambys = build_ambys_for_dates(dates)
+    if ambys is None:
+        ambys = build_ambys_for_dates(dates)
     shifts = build_shifts_for_dates(dates)
     tours = [s for s in shifts if s["kind"] == "Tour"]
     desks = [s for s in shifts if s["kind"] == "Desk"]
     eligible = {s["name"]: [a for a in ambys if can_work(a, s, ambys)] for s in shifts}
 
-    problems = []
+    problems = [dict(i) for i in (input_issues or [])]
     for s in shifts:
         n = len(eligible[s["name"]])
         if n < s["need"]:
@@ -191,9 +202,8 @@ def solve_schedule_for_dates(dates):
     for name in ambys:
         weekly_mins = 0
         for date in dates:
-            start, end = get_availability(name, date, ambys)
-            window = t(end) - t(start)
-            weekly_mins += min(window, MAX_CLOCKIN_HRS * 60)
+            day_mins = sum(b - a for a, b in ambys[name]["windows"].get(date, []))
+            weekly_mins += min(day_mins, MAX_CLOCKIN_HRS * 60)
         cap_mins += min(weekly_mins, week_hrs * 60)
     if total_need_mins > cap_mins:
         problems.append(
@@ -366,8 +376,37 @@ LEGEND = [
 ]
 
 
-def main():
-    sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(DEFAULT_WEEK_DATES)
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="Build a weekly ambassador schedule.")
+    parser.add_argument("--availability", metavar="XLSX", help="availability workbook (keep real files in data/); needs --start")
+    parser.add_argument("--start", metavar="YYYY-MM-DD", help="a Monday; schedules Monday to Saturday of that week")
+    args = parser.parse_args(argv)
+    if args.availability and not args.start:
+        parser.error("--availability needs --start (the Monday of the week to schedule)")
+    if args.start:
+        try:
+            first = datetime.strptime(args.start, "%Y-%m-%d").date()
+        except ValueError:
+            parser.error(f"--start {args.start!r} is not a date in YYYY-MM-DD form")
+        if first.weekday() != 0:
+            parser.error(f"--start {args.start} is a {first:%A}; it must be a Monday")
+        args.dates = week_dates(first)
+    else:
+        args.dates = DEFAULT_WEEK_DATES
+    return args
+
+
+def main(argv=()):
+    args = parse_args(list(argv))
+    ambys, input_issues = None, None
+    if args.availability:
+        try:
+            loaded = load_availability(args.availability, args.dates)
+        except (AvailabilityFileError, OSError) as e:
+            raise SystemExit(f"Cannot use the availability file: {e}")
+        ambys, input_issues = loaded["ambys"], loaded["issues"]
+        print(f"Read {len(ambys)} ambassadors from the availability file ({len(input_issues)} issues, see Problems tab).")
+    sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(args.dates, ambys, input_issues)
 
     with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
         pd.DataFrame(sched_rows).to_excel(xl, sheet_name="Schedule", index=False)
@@ -394,4 +433,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    main(sys.argv[1:])

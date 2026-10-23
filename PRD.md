@@ -33,11 +33,11 @@ Tool choice: Python, Google OR-Tools CP-SAT (constraint solver), pandas, openpyx
 | Backups tab (free, available, non-lead ambassadors) | `[DONE]` | Respects conflicts and hour caps |
 | Excel output (Schedule, Front Desk, Backups, Hours, Problems, Legend) | `[DONE]` | Plain formatting |
 | Multi-day week with period-based weekly cap (20h semester, 40h break) | `[DONE]` | Cap chosen from dates; break dates unconfirmed (Q15). `weekly_cap_hrs` rejects empty or over-7-date lists. pytest tests in `tests/` (rule-checking helper, Backups, cap edge cases; solver limit 5s in tests). The 2-tours-per-week minimum (R7) is still I-02 |
-| Real input files (availability, tours) | `[BLOCKED]` | Availability expected "in a few weeks"; use fake samples meanwhile |
+| Availability input (I-03, in progress) | `[NEXT]` | `availability_loader.py` reads the real workbook; `prototype_scheduler.py --availability <xlsx> --start <Monday>` schedules Monday to Saturday from it (several windows per day, lead flag from peach highlight, loader issues on the Problems tab). Tested on synthetic workbooks only; not yet run on the real file. Tours still come from the built-in pattern (no tours file yet) |
 | Committee duties and committee-lead meeting | `[BLOCKED]` | Times come from committee leads and DeWayne |
 | Winter configuration | `[BLOCKED]` | Final tour dates not yet known |
 
-All current data in the script is **fake** (12 invented ambassadors). Nothing real has been loaded.
+With no options the script uses **fake** data (12 invented ambassadors). Real availability is loaded only when `--availability` points at a file in `data/`; none has been committed.
 
 ## 3. Glossary
 
@@ -84,12 +84,12 @@ Every scheduling rule has an ID so code, tests and discussions can reference it.
 | --- | --- | --- | --- | --- |
 | R1 | Exactly 2 ambassadors per tour | Hard | Notes | `AMBYS_PER_TOUR` |
 | R2 | Tour blocks include 15 min before and after | Hard | Notes | `BUFFER_MIN` |
-| R3 | Only schedule an ambassador inside their availability | Hard | Implied | Whole block must fit |
+| R3 | Only schedule an ambassador inside their availability | Hard | Implied | Whole padded block must fit inside ANY ONE of that day's windows (`can_work`) |
 | R4 | No more than 6 hours in a single clock-in | Hard | Notes | `MAX_CLOCKIN_HRS`. Currently enforced as a daily total, which is stricter than the real rule. See I-12 |
 | R5 | No more than 20 hours per work week during the semester, 40 during winter and summer break. "CANNOT GO OVER" | Hard | Notes | `SEMESTER_WEEK_HRS`=20, `BREAK_WEEK_HRS`=40, `BREAK_PERIODS`; cap chosen by `weekly_cap_hrs(dates)`. Break dates are placeholders (Q15). Enforced across days in the solver, pre-check capacity and Backups |
 | R6 | No back-to-back tours. 10am individual + 12pm individual is OK; 10am individual + 11:30 group is not. At least a 30-minute gap | Hard | Notes | `MIN_GAP_MIN`. Measured between padded blocks (see Q2) |
 | R7 | Each ambassador has at least 2 tours per week | Hard? | Notes | See Q3. Not yet enforced (needs multi-day) |
-| R8 | Committee leads are not put on tours "for the most part" | Soft | Notes | Penalty in objective. See Q4 |
+| R8 | Committee leads are not put on tours "for the most part" | Soft | Notes | Penalty in objective. See Q4. With real data, a lead is a peach-highlighted name cell (loader) |
 | R9 | Opener and closer duties go to first and last desk shifts of each location | Hard | Notes | Implemented as labels on desk shifts |
 | R10 | Tour check-in is handled by the SVC desk ambassador | Hard | Notes | Reported per tour |
 | R11 | One ambassador cannot work two overlapping shifts | Hard | Implied | Desk shifts and tour blocks cannot overlap |
@@ -115,7 +115,7 @@ Assumptions are what the code currently does when the notes are silent. Open que
 
 | ID | Question | Current default | Needed by |
 | --- | --- | --- | --- |
-| Q1 | The notes say the work week is "Wednesday - Thursday". Is that Wednesday through Tuesday, or something else? | Not implemented yet: the code treats the whole date range passed in as one week, so the caller must pass one work week at a time. Calendar Monday to Sunday is the assumed week until the supervisor answers | Multi-day build |
+| Q1 | The notes say the work week is "Wednesday - Thursday". Is that Wednesday through Tuesday, or something else? | The code treats the whole date range passed in as one week. With `--start` that is Monday to Saturday (the availability file has those six day columns). Calendar Monday is the assumed week start until the supervisor answers | Before real data |
 | Q2 | Is the 30-minute gap measured between padded blocks or between tour times? The notes' two examples only agree with measuring between padded blocks | Between padded blocks | Before real data |
 | Q3 | Is "min 2 tours per week" hard, or may it be missed when availability is tight? | Treat as hard, report in Problems if impossible | Multi-day build |
 | Q4 | How strict is "committee leads off tours for the most part"? When may a lead be used? | Heavy penalty, not forbidden | Before real data |
@@ -125,7 +125,6 @@ Assumptions are what the code currently does when the notes are silent. Open que
 | Q8 | Can one ambassador hold a tour and a desk shift on the same day? Can they hold both WC and SVC the same day? | Yes, if no overlap | Before real data |
 | Q9 | Committee duty times and the committee-lead weekly meeting times (DeWayne, committee leads) | Not modeled | Committee build |
 | Q10 | Winter tour dates and date range | Unknown | Winter build |
-| Q11 | When does availability arrive, and in what format? | Fake sample data | Real data |
 | Q12 | Does "clocked in more than 6 hours" mean consecutive hours or total hours in a day? | Total hours in a day | Before real data |
 | Q13 | Does a break rule exist (meal break after N hours)? | None | Before winter |
 | Q14 | Are there tour types or desk shifts that require training or certification? | No | Before real data |
@@ -133,23 +132,27 @@ Assumptions are what the code currently does when the notes are silent. Open que
 | Q16 | Which cap applies to a boundary week that is partly semester and partly break? | The lower cap (20h) for the whole week | Before winter |
 | Q17 | Does the 6-hour single clock-in rule (R4) still apply during breaks, when people work 40 hours? | Yes, same 6h limit | Before winter |
 | Q18 | Are there other work-hour limits (daily maximum, minimum rest between days, maximum days in a row, student visa or payroll rules)? | None modeled | Before winter |
+| Q19 | Do tours and desk shifts run on Saturday (the availability file has a Saturday column and `--start` schedules Monday to Saturday)? Same times as weekdays? | Yes: every date passed gets the full weekday pattern | Before real data |
+| Q20 | Do other cell highlight colors in the availability file (yellow, red, orange, etc.) mean anything? | Only peach means committee lead; other colors are reported as a NOTICE and ignored | Before real data |
+| Q21 | What should happen with the Notes / Special Requests column and with availability text the loader had to repair or could not read? | Notes: NOTICE, not applied to the schedule. Repaired cells: used, NOTICE asks a human to confirm. Unreadable cells: treated as not available, WARNING | Before real data |
+| Q22 | Is a person with no availability all week expected (on leave)? Should they appear in the Hours tab? | Kept in the roster with 0 hours, NOTICE in Problems | Before real data |
 
 ## 7. Data contracts
 
 These are proposed layouts, not final. Change them freely, but update this section. Real data files live in `data/` which is git-ignored. Fake sample files live in `samples/` and are committed.
 
-**availability.csv** (one row per ambassador per date and window)
+**Availability workbook** (real layout, read by `availability_loader.py`; one `.xlsx`, first sheet, kept in `data/`). It replaces the earlier proposed `availability.csv`.
 
-| Column | Example | Notes |
+| Column (header text, case-insensitive) | Example | Notes |
 | --- | --- | --- |
-| amby | Ava | Unique name or ID |
-| lead | N | Y if a committee lead |
-| committee | Events | Optional |
-| date | 2026-11-03 | Date based so winter break works without weekday logic |
-| start | 08:00 | 24-hour time |
-| end | 17:30 | 24-hour time |
+| Name | Jane Doe | Required, unique. A peach fill on this cell (Office theme accent 2, about 60% lighter) marks a committee lead. Other fill colors are reported, not used |
+| Email | | Never read into the result |
+| Monday Availability ... Saturday Availability | `[["8:00 AM", "11:00 AM"], ["2:00 PM", "8:00 PM"]]` | A JSON list of `[start, end]` windows in 12-hour text. `[]` or blank means not available. Several windows per day are allowed; touching or overlapping ones are merged. A header only needs to start with the weekday name |
+| Notes / Special Requests | | Optional; any text produces a NOTICE telling a human to read it |
 
-**tours.csv**
+Data-quality handling: badly formatted cells whose time pairs can be recovered are used and reported as NOTICE; unreadable cells count as not available (WARNING); windows that end before they start are dropped (WARNING). Missing Name or weekday columns, duplicate names, or an empty file stop the run with a plain message. The loader returns `{"ambys": {name: {"lead", "windows": {iso_date: [(start_min, end_min), ...]}, "notes"}}, "issues": [{"Severity", "Item", "Issue"}]}`, and the scheduler uses the same shape for the fake roster. ERROR stops the run; WARNING and NOTICE are listed on the Problems tab only.
+
+**tours.csv** `[BACKLOG]`, not built; tours still follow the built-in pattern
 
 | Column | Example | Notes |
 | --- | --- | --- |
@@ -176,7 +179,7 @@ These are proposed layouts, not final. Change them freely, but update this secti
 
 ## 8. Architecture and code layout
 
-Today everything is in one file, `prototype_scheduler.py`, in this order: settings, fake inputs, shift building, eligibility, pre-check, solver model, output. That is fine while the rules are changing.
+Today everything is in `prototype_scheduler.py` (plus `availability_loader.py` for reading the availability workbook), in this order: settings, fake inputs, shift building, eligibility, pre-check, solver model, output. That is fine while the rules are changing.
 
 Target layout once the multi-day week works (do this refactor in one dedicated change, not piecemeal, to avoid merge conflicts):
 
@@ -210,7 +213,7 @@ Design principles:
 | --- | --- | --- | --- |
 | 1 | One-day prototype: tours, desks, check-in, pre-check, backups | Runs on fake data, all rule checks pass, Problems tab reports shortages | `[DONE]` |
 | 2 | Multi-day week with weekly cap and 2-tour minimum | A fake full week passes all rule checks; no one over the weekly cap; every ambassador has 2+ tours or Problems explains why not | `[NEXT]` |
-| 3 | Real inputs | Reads availability.csv and tours.csv, rejects bad data with clear messages, runs on a fall week from real data | `[BLOCKED]` on data |
+| 3 | Real inputs | Reads the availability workbook (done) and a tours file (not built), rejects bad data with clear messages, runs on a fall week from real data | Availability reading `[DONE]` on synthetic data; first run on the real file `[NEXT]`; tours file `[BACKLOG]` |
 | 4 | Fall test | Output compared against last week's Teams schedule; supervisor reviews; fixes applied. Target: first week of November | `[BLOCKED]` on data |
 | 5 | Committee and office hours | Committee times and lead meeting placed; leftover hours labeled | `[BLOCKED]` on Q9 |
 | 6 | Winter deployment | Weekly cap set to 40, winter date range loaded, full-time scheduling tested | `[BLOCKED]` on Q10 |
@@ -224,7 +227,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | --- | --- | --- | --- | --- |
 | I-01 | Multi-day scheduling over a date range with weekly hour cap | P1 | `[DONE]` | GitHub Copilot |
 | I-02 | Enforce minimum 2 tours per week per ambassador (see Q3) | P1 | `[NEXT]` | |
-| I-03 | Read availability.csv and tours.csv with validation and friendly errors | P1 | `[BACKLOG]` | |
+| I-03 | Read availability workbook and tours file with validation and friendly errors. Progress: loader and `--availability`/`--start` wiring done on synthetic data; to do: run on the real file and review its issues, tours file | P1 | `[NEXT]` | vhugo23 with Claude Code |
 | I-04 | Parse the Teams schedule export to compare script output with last week | P1 | `[BACKLOG]` | |
 | I-05 | Problems tab improvements: name the cause (for example, "only Ava and Ben free at 3:45pm") and suggest a fix | P1 | `[BACKLOG]` | |
 | I-06 | pytest suite that checks every rule R1 to R14 on generated schedules | P1 | `[BACKLOG]` | |
@@ -304,6 +307,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | Use Python with OR-Tools CP-SAT, pandas, openpyxl | Team |
 | 2026-10-23 | Gap rule R6 measured between padded blocks, because it matches both examples in the notes (pending Q2) | Team, provisional |
 | 2026-10-23 | Repo is private; real data stays out of Git | Team |
+| 2026-10-23 | Availability arrives as an Excel workbook (one row per person, one column per weekday, JSON-like window lists, peach name = committee lead), not CSV. Answers Q11 | Team |
 
 **Changelog**
 
@@ -315,6 +319,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | Tests: hard-rule checker (R1, R3, R5, R6, R8, R11, R13), Backups test, 4-day cap 17 (solves) and 16 (pre-check ERROR; fake week needs 198h vs 192h capacity). `weekly_cap_hrs` validates its input. Solver time limit is now `SOLVER_TIME_LIMIT_SEC`. `.vscode/` git-ignored |
 | 2026-10-23 | Schedule tab gains "Can cover (free)" and "Also available (busy)" columns; leads included and marked (this shows leads as options, the Backups tab still excludes them; see Q4) |
 | 2026-10-23 | Legend tab added to the workbook and README created with the same definitions |
+| 2026-10-23 | I-03 progress: `availability_loader.py` wired into the scheduler. New options `--availability` and `--start` (a Monday; schedules Monday to Saturday). Availability is now a list of windows per day (fake roster converted); R3 `can_work` accepts a block that fits inside any one window; pre-check capacity sums windows capped by the daily and weekly limits; lead flag comes from the peach highlight; loader issues go to the Problems tab (only ERROR stops the run). Rules touched: R3, R5 (pre-check capacity), R8 (lead source). Tests: end-to-end synthetic workbook, peach leads off tours, CLI validation. `*.xlsx` and `~$*` git-ignored, README data/ note |
 | 2026-10-23 | Master PRD created |
 
 ## 16. People and contacts

@@ -6,10 +6,10 @@ SEMESTER_WEEK = [f"2026-11-{day:02d}" for day in range(2, 7)]  # Mon-Fri, fall s
 WINTER_WEEK = [f"2026-12-{day:02d}" for day in range(14, 19)]  # Mon-Fri, winter break
 
 
-def check_hard_rules(dates, result):
+def check_hard_rules(dates, result, ambys=None):
     """Assert a solved schedule obeys the hard rules, independent of the solver's own code."""
     sched_rows, backup_rows, desk_rows, hours, problems = result
-    ambys = ps.build_ambys_for_dates(dates)
+    ambys = ambys or ps.build_ambys_for_dates(dates)
     shifts = ps.build_shifts_for_dates(dates)
     by_name = {s["name"]: s for s in shifts}
     desk_by_key = {(s["date"], s["loc"], ps.span(s["start"], s["end"])): s for s in shifts if s["kind"] == "Desk"}

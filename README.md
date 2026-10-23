@@ -20,3 +20,13 @@ Each tour shows the two people working it (Amby 1 and Amby 2), then two lists of
 1. Ask the people in **Can cover (free)**, from the first name down.
 2. If nobody can, ask the leads in that list.
 3. If still nobody, look at **Also available (busy)** and arrange a swap.
+
+## Real data goes in `data/`
+
+Put real availability workbooks in the `data/` folder. It is git-ignored, so names and availability are never committed. `*.xlsx` files are ignored everywhere in the repo as well. Use fake files in `samples/` for anything that gets shared or committed.
+
+Run on a real file (the start date is a Monday; the schedule covers Monday to Saturday):
+
+`python prototype_scheduler.py --availability "data/<file>.xlsx" --start 2026-11-02`
+
+Without options the script uses the built-in fake roster. To preview how the availability file is read, without scheduling: `python availability_loader.py "data/<file>.xlsx" 2026-11-02`.
