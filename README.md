@@ -4,8 +4,6 @@ A Python tool that builds a weekly schedule for university ambassadors. Give it 
 
 **Status:** working prototype on **fake data only**. It has not been run on real availability yet. The first fall test is targeted for the first week of November 2026, and the winter schedule follows.
 
-**Built with AI assistance.** Much of the code and many of the tests were written with Claude and then reviewed by the team. Please review changes critically, especially tests.
-
 ## What it does
 
 For each day in the schedule, the script:
