@@ -373,7 +373,7 @@ def main():
     print("\n", pd.DataFrame(desk_rows).to_string(index=False))
     print("\n", hours.to_string(index=False))
     print("\n", problem_df.to_string(index=False))
-    print("\nSaved schedule_output.xlsx")
+    print(f"\nSaved {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":
