@@ -307,6 +307,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | Use Python with OR-Tools CP-SAT, pandas, openpyxl | Team |
 | 2026-10-23 | Gap rule R6 measured between padded blocks, because it matches both examples in the notes (pending Q2) | Team, provisional |
 | 2026-10-23 | Repo is private; real data stays out of Git | Team |
+| 2026-10-23 | Any availability window ending at exactly 5:00 PM is extended to 5:30 PM, by default (`LATE_END_FROM`, `LATE_END_TO`; `--no-late-extension` turns it off). Team decision, to be confirmed with the supervisor. Affects R3 (availability) and R9 (closers need to reach the 5:30 PM SVC close). Problems tab gets one NOTICE with the number of windows changed | Team |
 | 2026-10-23 | Availability arrives as an Excel workbook (one row per person, one column per weekday, JSON-like window lists, peach name = committee lead), not CSV. Answers Q11 | Team |
 
 **Changelog**
@@ -320,6 +321,7 @@ Owner column: write a name when you start an item so two people (or agents) do n
 | 2026-10-23 | Schedule tab gains "Can cover (free)" and "Also available (busy)" columns; leads included and marked (this shows leads as options, the Backups tab still excludes them; see Q4) |
 | 2026-10-23 | Legend tab added to the workbook and README created with the same definitions |
 | 2026-10-23 | I-03 progress: `availability_loader.py` wired into the scheduler. New options `--availability` and `--start` (a Monday; schedules Monday to Saturday). Availability is now a list of windows per day (fake roster converted); R3 `can_work` accepts a block that fits inside any one window; pre-check capacity sums windows capped by the daily and weekly limits; lead flag comes from the peach highlight; loader issues go to the Problems tab (only ERROR stops the run). Rules touched: R3, R5 (pre-check capacity), R8 (lead source). Tests: end-to-end synthetic workbook, peach leads off tours, CLI validation. `*.xlsx` and `~$*` git-ignored, README data/ note |
+| 2026-10-23 | Late extension (5:00 to 5:30 PM) added as default behavior, with one counted NOTICE and `--no-late-extension`. Added `--days N` (default 6), short console output (ERROR rows in full, counts for WARNING and NOTICE) and a neighboring-shift availability hint on each pre-check ERROR. Rules touched: R3, R9 |
 | 2026-10-23 | Master PRD created |
 
 ## 16. People and contacts

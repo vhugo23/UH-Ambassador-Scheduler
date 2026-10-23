@@ -25,7 +25,7 @@ from ortools.sat.python import cp_model
 import pandas as pd
 from openpyxl.styles import Alignment
 
-from availability_loader import AvailabilityFileError, load_availability, week_dates
+from availability_loader import AvailabilityFileError, load_availability, normalize_windows, week_dates
 
 # ---------- SETTINGS (change these, not the logic) ----------
 AMBYS_PER_TOUR = 2
@@ -38,6 +38,11 @@ MAX_CLOCKIN_HRS = 6        # max hours in a single clock-in (used as a daily cap
 SEMESTER_WEEK_HRS = 20
 BREAK_WEEK_HRS = 40
 SOLVER_TIME_LIMIT_SEC = 30
+# Team decision (to be confirmed with the supervisor): a window ending at LATE_END_FROM runs to LATE_END_TO.
+# Minutes after midnight. Turn off with --no-late-extension.
+LATE_END_FROM = 17 * 60        # 5:00 PM
+LATE_END_TO = 17 * 60 + 30     # 5:30 PM
+DEFAULT_DAYS = 6               # Monday to Saturday
 OUTPUT_FILE = "schedule_output.xlsx"
 BREAK_PERIODS = [
     ("Winter break", "2026-12-12", "2027-01-10"),
@@ -144,6 +149,47 @@ def can_work(amby, shift, ambys):
     return any(a <= start and end <= b for a, b in ambys[amby]["windows"].get(shift["date"], []))
 
 
+def extend_late_windows(ambys):
+    """Copy of ambys where every window ending exactly at LATE_END_FROM ends at LATE_END_TO.
+    Returns (new_ambys, number_of_windows_changed)."""
+    changed = 0
+    out = {}
+    for name, info in ambys.items():
+        windows = {}
+        for date, day in info["windows"].items():
+            new = []
+            for a, b in day:
+                if b == LATE_END_FROM:
+                    b = LATE_END_TO
+                    changed += 1
+                new.append((a, b))
+            windows[date] = normalize_windows(new)
+        out[name] = {**info, "windows": windows}
+    return out, changed
+
+
+def late_extension_notice(changed):
+    return {
+        "Severity": "NOTICE",
+        "Item": "Availability",
+        "Issue": f"Late extension applied: {changed} availability windows ending at {fmt(LATE_END_FROM)} were extended to "
+                 f"{fmt(LATE_END_TO)} (team decision, to be confirmed with the supervisor; --no-late-extension turns it off).",
+    }
+
+
+def print_problems(df):
+    """Console summary: ERROR rows in full, counts for WARNING and NOTICE (everything is on the Problems tab)."""
+    sev = df["Severity"]
+    errors = df[sev == "ERROR"]
+    if len(errors):
+        print(errors.to_string(index=False))
+    counts = ", ".join(f"{(sev == k).sum()} {k}" for k in ("WARNING", "NOTICE") if (sev == k).any())
+    if counts:
+        print(f"Also on the Problems tab: {counts}.")
+    elif not len(errors):
+        print("No problems found.")
+
+
 def conflict(s1, s2):
     """True if one amby cannot work both shifts."""
     if s1["date"] != s2["date"]:
@@ -185,6 +231,16 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
     desks = [s for s in shifts if s["kind"] == "Desk"]
     eligible = {s["name"]: [a for a in ambys if can_work(a, s, ambys)] for s in shifts}
 
+    def neighbor_hint(s):
+        """Availability counts for the previous and next shift of the same kind and place that day."""
+        same = sorted((o for o in shifts if o["date"] == s["date"] and o["kind"] == s["kind"] and o["loc"] == s["loc"]),
+                      key=lambda o: o["start"])
+        i = same.index(s)
+        parts = [f"{label} {span(*o['block'])}: {len(eligible[o['name']])} available"
+                 for label, o in (("previous", same[i - 1] if i > 0 else None),
+                                  ("next", same[i + 1] if i + 1 < len(same) else None)) if o]
+        return " Neighboring shifts: " + "; ".join(parts) + "." if parts else ""
+
     problems = [dict(i) for i in (input_issues or [])]
     for s in shifts:
         n = len(eligible[s["name"]])
@@ -193,7 +249,7 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
                 {
                     "Severity": "ERROR",
                     "Item": s["name"],
-                    "Issue": f"Needs {s['need']} ambys but only {n} are available for {span(*s['block'])}.",
+                    "Issue": f"Needs {s['need']} ambys but only {n} are available for {span(*s['block'])}." + neighbor_hint(s),
                 }
             )
 
@@ -232,7 +288,7 @@ def solve_schedule_for_dates(dates, ambys=None, input_issues=None):
         df = pd.DataFrame(problems or [{"Severity": "", "Item": "", "Issue": "No problems found."}])
         with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
             df.to_excel(xl, sheet_name="Problems", index=False)
-        print(df.to_string(index=False))
+        print_problems(df)
         raise SystemExit(msg)
 
     if any(p["Severity"] == "ERROR" for p in problems):
@@ -379,10 +435,17 @@ LEGEND = [
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="Build a weekly ambassador schedule.")
     parser.add_argument("--availability", metavar="XLSX", help="availability workbook (keep real files in data/); needs --start")
-    parser.add_argument("--start", metavar="YYYY-MM-DD", help="a Monday; schedules Monday to Saturday of that week")
+    parser.add_argument("--start", metavar="YYYY-MM-DD", help="a Monday; the week to schedule (default 2026-11-02 when only --days is given)")
+    parser.add_argument("--days", type=int, metavar="N", help=f"number of days from --start, 1 to 7 (default {DEFAULT_DAYS}, Monday to Saturday)")
+    parser.add_argument("--no-late-extension", action="store_true",
+                        help=f"do not extend windows ending at {fmt(LATE_END_FROM)} to {fmt(LATE_END_TO)}")
     args = parser.parse_args(argv)
     if args.availability and not args.start:
         parser.error("--availability needs --start (the Monday of the week to schedule)")
+    if args.days is not None and not 1 <= args.days <= 7:
+        parser.error("--days must be between 1 and 7")
+    if args.days is not None and not args.start:
+        args.start = DEFAULT_WEEK_DATES[0]
     if args.start:
         try:
             first = datetime.strptime(args.start, "%Y-%m-%d").date()
@@ -390,7 +453,7 @@ def parse_args(argv):
             parser.error(f"--start {args.start!r} is not a date in YYYY-MM-DD form")
         if first.weekday() != 0:
             parser.error(f"--start {args.start} is a {first:%A}; it must be a Monday")
-        args.dates = week_dates(first)
+        args.dates = week_dates(first, args.days or DEFAULT_DAYS)
     else:
         args.dates = DEFAULT_WEEK_DATES
     return args
@@ -398,14 +461,20 @@ def parse_args(argv):
 
 def main(argv=()):
     args = parse_args(list(argv))
-    ambys, input_issues = None, None
+    ambys, input_issues = None, []
     if args.availability:
         try:
             loaded = load_availability(args.availability, args.dates)
         except (AvailabilityFileError, OSError) as e:
             raise SystemExit(f"Cannot use the availability file: {e}")
         ambys, input_issues = loaded["ambys"], loaded["issues"]
-        print(f"Read {len(ambys)} ambassadors from the availability file ({len(input_issues)} issues, see Problems tab).")
+        print(f"Read {len(ambys)} ambassadors from the availability file.")
+    if ambys is None:
+        ambys = build_ambys_for_dates(args.dates)
+    if not args.no_late_extension:
+        ambys, changed = extend_late_windows(ambys)
+        if changed:
+            input_issues = input_issues + [late_extension_notice(changed)]
     sched_rows, backup_rows, desk_rows, hours, problem_df = solve_schedule_for_dates(args.dates, ambys, input_issues)
 
     with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xl:
@@ -425,11 +494,10 @@ def main(argv=()):
             for cell in row:
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
 
-    print(pd.DataFrame(sched_rows).to_string(index=False))
-    print("\n", pd.DataFrame(desk_rows).to_string(index=False))
-    print("\n", hours.to_string(index=False))
-    print("\n", problem_df.to_string(index=False))
-    print(f"\nSaved {OUTPUT_FILE}")
+    print(f"Scheduled {len(sched_rows)} tours and {len(desk_rows)} desk shifts for {args.dates[0]} to {args.dates[-1]}; "
+          f"busiest ambassador {hours['Total hrs'].max():g}h.")
+    print_problems(problem_df)
+    print(f"Saved {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":

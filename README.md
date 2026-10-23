@@ -30,3 +30,10 @@ Run on a real file (the start date is a Monday; the schedule covers Monday to Sa
 `python prototype_scheduler.py --availability "data/<file>.xlsx" --start 2026-11-02`
 
 Without options the script uses the built-in fake roster. To preview how the availability file is read, without scheduling: `python availability_loader.py "data/<file>.xlsx" 2026-11-02`.
+
+### Options
+
+- `--days N`: number of days from `--start`, 1 to 7 (default 6, Monday to Saturday).
+- `--no-late-extension`: by default, any availability window that ends at exactly 5:00 PM is extended to 5:30 PM (team decision, to be confirmed with the supervisor). This lets people close the SVC desk, which ends at 5:30 PM. The Problems tab says how many windows were changed. Use this option to turn it off.
+
+The console shows ERROR rows in full and only counts for WARNING and NOTICE; the Problems tab in the workbook has everything. Each pre-check ERROR for an understaffed shift also says how many people are available for the shifts just before and after it.
