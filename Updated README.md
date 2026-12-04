@@ -4,14 +4,14 @@ The scheduler builds a recurring Monday–Friday schedule for campus tours and t
 
 ## Temporary three-ambassador version
 
-Use `prototype_scheduler_12_3_ambys_per_tour.py` to schedule **three ambassadors per individual or group tour**. Each front desk shift still has one ambassador. The weekly target is still two tour assignments per non-lead ambassador, when availability and scheduling limits allow.
+Use `scheduler_temporary_3_ambys.py` to schedule **three ambassadors per individual or group tour**. Each front desk shift still has one ambassador. The weekly target is still two tour assignments per non-lead ambassador, when availability and scheduling limits allow.
 
 ## Run the scheduler
 
 Use Python 3.8 or later. No additional packages are required. Open a terminal in the project folder and run:
 
 ```bash
-python3 prototype_scheduler_12_3_ambys_per_tour.py availability.csv
+python3 scheduler_temporary_3_ambys.py availability.csv
 ```
 
 On Windows, use `py` if `python3` is unavailable. You can pass a CSV or an Excel workbook, such as `Winter_Availability.xlsx`, as the availability file. The default output is `winter_schedule_3_ambys_per_tour.xlsx`, written next to that input file. Use `--output` to specify a different output path.
@@ -22,7 +22,7 @@ On Windows, use `py` if `python3` is unavailable. You can pass a CSV or an Excel
 - **Tour times** — Version 12 uses its built-in tour times by default. To use your current recurring schedule, supply a CSV with `Day`, `Tour`, `Start`, and optional `Duration` columns. Use weekday names, `Individual` or `Group`, a start time such as `9:30 AM`, and a duration in minutes.
 
 ```bash
-python3 prototype_scheduler_12_3_ambys_per_tour.py availability.csv --tours tours.csv
+python3 scheduler_temporary_3_ambys.py availability.csv --tours tours.csv
 ```
 
 The script uses a fixed Monday–Friday reference week and currently applies the 20-hour semester cap. The output filename does not select break dates or activate the 40-hour break cap.
